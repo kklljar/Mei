@@ -109,6 +109,12 @@ internal class SmartTransitionController(
                 state.incoming.play()
             }
         }
+
+        override fun onVolumeChanged(volume: Float) {
+            // A facade volume write is forwarded to the outgoing deck only and would overwrite half
+            // of the blend; re-assert both decks right away instead of waiting for the next tick.
+            fade?.let(::applyFadeVolumes)
+        }
     }
 
     init {
@@ -244,7 +250,6 @@ internal class SmartTransitionController(
         incoming.volume = 0f
         fade = Fade(outgoing, incoming, outgoing.currentPosition, plan.durationMs, key,
             baseSpeed, incomingRate)
-        decks.fadeOwnsVolume = true
         incoming.play()
     }
 
@@ -272,13 +277,19 @@ internal class SmartTransitionController(
         ) finish(state)
     }
 
+    private fun applyFadeVolumes(state: Fade) {
+        val progress = ((state.outgoing.currentPosition - state.startPositionMs).toFloat() /
+            state.durationMs).coerceIn(0f, 1f)
+        state.outgoing.volume = cos(progress * PI / 2).toFloat()
+        state.incoming.volume = sin(progress * PI / 2).toFloat()
+    }
+
     private fun finish(state: Fade) {
         state.incoming.volume = 1f
         state.incoming.playbackParameters = PlaybackParameters(state.baseSpeed)
         state.incoming.playWhenReady = state.outgoing.playWhenReady
         decks.promote()
         fade = null
-        decks.fadeOwnsVolume = false
         state.outgoing.stop()
         state.outgoing.clearMediaItems()
         state.outgoing.setPauseAtEndOfMediaItems(false)
@@ -302,7 +313,6 @@ internal class SmartTransitionController(
         clearAnalysis()
         // Only a running blend owns the active deck's volume; a prepared standby is always released.
         if (wasFading) {
-            decks.fadeOwnsVolume = false
             decks.active.setPauseAtEndOfMediaItems(false)
             decks.active.volume = 1f
         }

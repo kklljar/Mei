@@ -23,11 +23,6 @@ class TransitionDeckPlayer(
     var onSeekRequested: (() -> Unit)? = null
     /** Stop and prepare invalidate a running cross-fade; pausing keeps the blended pair. */
     var onPlaybackReset: (() -> Unit)? = null
-    /**
-     * While a cross-fade runs it writes the volume of both decks itself. Forwards from the facade
-     * (smooth start/pause, MediaSession volume) would otherwise overwrite the blend curve.
-     */
-    var fadeOwnsVolume = false
 
     val active: ExoPlayer get() = decks[current]
     val standby: ExoPlayer get() = decks[1 - current]
@@ -93,11 +88,6 @@ class TransitionDeckPlayer(
     override fun handleStop(): ListenableFuture<*> {
         onPlaybackReset?.invoke()
         return super.handleStop()
-    }
-
-    override fun handleSetVolume(volume: Float): ListenableFuture<*> {
-        if (fadeOwnsVolume) return Futures.immediateVoidFuture()
-        return super.handleSetVolume(volume)
     }
 
     override fun handleRelease(): ListenableFuture<*> {
