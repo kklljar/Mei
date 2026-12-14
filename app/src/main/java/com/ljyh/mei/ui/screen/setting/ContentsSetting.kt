@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +35,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ljyh.mei.constants.CookieKey
 import com.ljyh.mei.constants.QqCookieKey
 import com.ljyh.mei.utils.preferences.AudioSourceMode
@@ -198,15 +202,28 @@ fun ContentsSetting(
 
             PreferenceGroupTitle(title = "桌面歌词")
             var waitingForOverlayPermission by remember { mutableStateOf(false) }
+            // The permission lives outside the app, so it must be re-read whenever the user comes
+            // back from system settings; a plain val would leave the switch on after a revocation.
+            var overlayPermissionGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        overlayPermissionGranted = Settings.canDrawOverlays(context)
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
             val overlayPermissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.StartActivityForResult()
             ) {
-                if (Settings.canDrawOverlays(context) && waitingForOverlayPermission) {
+                overlayPermissionGranted = Settings.canDrawOverlays(context)
+                if (overlayPermissionGranted && waitingForOverlayPermission) {
                     onDesktopLyricsEnabled(true)
                 }
                 waitingForOverlayPermission = false
             }
-            val overlayPermissionGranted = Settings.canDrawOverlays(context)
             SwitchPreference(
                 title = { Text("桌面歌词") },
                 description = if (overlayPermissionGranted) "在其他应用上层显示卡拉OK歌词，可在播放器内拖动与锁定"

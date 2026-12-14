@@ -244,7 +244,8 @@ internal class DesktopLyricsController(
                 throw error
             } catch (_: OverlayPermissionMissingException) {
                 // A revoked permission is a user-fixable state, not a broken overlay: keep the
-                // switch on, do not spend the failure budget, and resume once it is granted again.
+                // switch on, clear the failure budget, and resume once it is granted again.
+                failures = 0
                 hide()
                 PERMISSION_RETRY_MS
             } catch (error: RuntimeException) {

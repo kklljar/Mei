@@ -49,11 +49,6 @@ class PlaylistViewModel @Inject constructor(
     private val localPlaylistRepository: com.ljyh.mei.di.repository.LocalPlaylistRepository,
     val apiService: ApiService
 ) : ViewModel() {
-    private companion object {
-        /** Server-side cap for `trackIds` in the playlist detail response. */
-        const val SERVER_TRACK_ID_LIMIT = 1000
-    }
-
     private val userIdState = AppContext.instance.dataStore.data
         .map { preferences -> preferences[UserIdKey].orEmpty() }
         .distinctUntilChanged()
@@ -120,13 +115,6 @@ class PlaylistViewModel @Inject constructor(
             val removed = _removedTrackIds.value
             val visibleIds = detail.trackIds.map { it.id }
                 .filterNot { it in removed }
-            // Only the hard server cap proves truncation: smaller deficits are usually unavailable
-            // or deduplicated tracks, and refusing to reorder those would be wrong.
-            if (isTrackIdsTruncated(detail)) {
-                return Resource.Error(
-                    "歌单共 ${detail.trackCount} 首，接口最多返回 ${detail.trackIds.size} 首（上限 $SERVER_TRACK_ID_LIMIT），暂不支持整体排序"
-                )
-            }
             val tracksById = detail.tracks.associateBy { it.id }.toMutableMap()
             visibleIds.filterNot(tracksById::containsKey).chunked(200).forEach { ids ->
                 getSongDetails(ids.map(Long::toString)).songs.forEach { track ->
@@ -162,7 +150,24 @@ class PlaylistViewModel @Inject constructor(
         if (ids.size != expectedIds.size || ids.toSet() != expectedIds.toSet()) {
             return Resource.Error("歌单歌曲已变化，请重新打开歌单")
         }
-        return repository.updatePlaylistTrackOrder(playlistId.toString(), ids)
+        val result = repository.updatePlaylistTrackOrder(playlistId.toString(), ids)
+        if (result !is Resource.Success || result.data.code != 200) return result
+        // The submitted list can only contain what the detail endpoint returned. If that list was
+        // truncated, the update would silently drop the remainder, so verify the song count survived
+        // instead of trusting a fixed interface limit.
+        val refreshed = repository.getPlaylistDetail(playlistId.toString())
+        if (refreshed is Resource.Success) {
+            val updatedCount = refreshed.data.playlist.trackCount
+            val expectedCount = (detail.trackCount - _removedTrackIds.value.size).coerceAtLeast(ids.size)
+            if (updatedCount < expectedCount) {
+                // Reflect reality in the UI so the list matches the server after the loss.
+                _playlistDetail.value = refreshed
+                return Resource.Error(
+                    "排序后歌单歌曲数由 $expectedCount 变为 $updatedCount，可能有歌曲未保留，请检查歌单"
+                )
+            }
+        }
+        return result
     }
 
     // 分页加载，不是根据歌单id加载，而是根据歌曲id加载
@@ -288,16 +293,12 @@ class PlaylistViewModel @Inject constructor(
             }
             val outcome = when {
                 failed -> PlaylistTransferOutcome.Failed
-                isTrackIdsTruncated(playlist) -> PlaylistTransferOutcome.Truncated
+                total > ids.size -> PlaylistTransferOutcome.Truncated
                 else -> PlaylistTransferOutcome.Transferred
             }
             onComplete(PlaylistTransferResult(outcome, added, total))
         }
     }
-
-    /** The detail endpoint caps `trackIds`, so reaching the cap means the tail of the list is missing. */
-    private fun isTrackIdsTruncated(detail: PlaylistDetail.Playlist): Boolean =
-        detail.trackCount > detail.trackIds.size && detail.trackIds.size >= SERVER_TRACK_ID_LIMIT
 
     fun deleteSongFromPlaylist(
         pid: String,

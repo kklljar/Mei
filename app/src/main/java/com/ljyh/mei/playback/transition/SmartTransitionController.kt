@@ -96,10 +96,26 @@ internal class SmartTransitionController(
         }
     }
 
+    /**
+     * Pauses and resumes the incoming deck together with the outgoing one. Waiting for the next
+     * monitor tick would let the incoming deck keep sounding for up to 100 ms after a pause.
+     */
+    private val pauseWatcher = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            val state = fade ?: return
+            if (!isPlaying) {
+                state.incoming.pause()
+            } else if (state.outgoing.playWhenReady) {
+                state.incoming.play()
+            }
+        }
+    }
+
     init {
         decks.onQueueEdited = { cancel() }
         decks.onSeekRequested = { cancel() }
         decks.onPlaybackReset = { cancel() }
+        decks.addListener(pauseWatcher)
     }
 
     private fun tick() {
@@ -228,6 +244,7 @@ internal class SmartTransitionController(
         incoming.volume = 0f
         fade = Fade(outgoing, incoming, outgoing.currentPosition, plan.durationMs, key,
             baseSpeed, incomingRate)
+        decks.fadeOwnsVolume = true
         incoming.play()
     }
 
@@ -261,6 +278,7 @@ internal class SmartTransitionController(
         state.incoming.playWhenReady = state.outgoing.playWhenReady
         decks.promote()
         fade = null
+        decks.fadeOwnsVolume = false
         state.outgoing.stop()
         state.outgoing.clearMediaItems()
         state.outgoing.setPauseAtEndOfMediaItems(false)
@@ -284,6 +302,7 @@ internal class SmartTransitionController(
         clearAnalysis()
         // Only a running blend owns the active deck's volume; a prepared standby is always released.
         if (wasFading) {
+            decks.fadeOwnsVolume = false
             decks.active.setPauseAtEndOfMediaItems(false)
             decks.active.volume = 1f
         }
@@ -323,6 +342,7 @@ internal class SmartTransitionController(
     fun release() {
         preferenceJob.cancel()
         monitorJob.cancel()
+        decks.removeListener(pauseWatcher)
         decks.onQueueEdited = null
         decks.onSeekRequested = null
         decks.onPlaybackReset = null

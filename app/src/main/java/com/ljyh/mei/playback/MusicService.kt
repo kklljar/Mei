@@ -636,12 +636,15 @@ class MusicService : MediaLibraryService(),
         ) {
             val isBufferingOrReady =
                 player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY
+            // A running cross-fade writes the deck volumes itself; a smooth start/pause would ramp
+            // the same decks and overwrite the blend curve.
+            val fading = ::transitionController.isInitialized && transitionController.isTransitioning
             if (isBufferingOrReady && player.playWhenReady) {
                 openAudioEffectSession()
-                audioPlayer.startSmooth()
+                if (!fading) audioPlayer.startSmooth()
             } else {
                 closeAudioEffectSession()
-                audioPlayer.pauseSmooth()
+                if (!fading) audioPlayer.pauseSmooth()
             }
         }
         if (events.containsAny(EVENT_TIMELINE_CHANGED, EVENT_POSITION_DISCONTINUITY)) {

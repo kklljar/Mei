@@ -28,6 +28,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -54,7 +55,7 @@ import com.ljyh.mei.ui.screen.Screen
 import com.ljyh.mei.utils.DownloadManager
 import com.ljyh.mei.utils.rememberEnumPreference
 import com.ljyh.mei.utils.rememberPreference
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
@@ -111,7 +112,7 @@ fun PlaylistScreen(
                                     PlaylistTransferOutcome.Transferred ->
                                         "已从“${source.title}”添加 ${result.added} 首歌曲"
                                     PlaylistTransferOutcome.Truncated ->
-                                        "已添加 ${result.added}/${result.total} 首，其余歌曲超出接口上限"
+                                        "已添加 ${result.added}/${result.total} 首，其余歌曲无法获取"
                                     PlaylistTransferOutcome.Empty -> "该歌单没有可转移的歌曲"
                                     PlaylistTransferOutcome.Failed ->
                                         if (result.added > 0) "部分歌曲添加失败（已添加 ${result.added} 首）"
@@ -150,11 +151,12 @@ fun PlaylistScreen(
     val basePagingFlow = remember(id, playlistDetail, playlistSearchQuery) {
         viewModel.searchPlaylistTracks(playlistDetail, playlistSearchQuery)
     }
-    // The local removal filter is applied outside the cached paging data, so deleting a song hides
-    // its row immediately without rebuilding the paged source.
-    val pagingFlow = remember(basePagingFlow, removedTrackIds) {
-        basePagingFlow.map { pagingData ->
-            pagingData.filter { track -> track.id !in removedTrackIds }
+    // The removal filter is applied outside the cached paging data and the flow instance stays
+    // stable, so deleting a song hides its row without rebuilding LazyPagingItems (no loading
+    // flash, no scroll jump) and without refetching the pages.
+    val pagingFlow = remember(basePagingFlow) {
+        combine(basePagingFlow, snapshotFlow { removedTrackIds }) { pagingData, removed ->
+            pagingData.filter { track -> track.id !in removed }
         }
     }
     val lazyPagingItems = pagingFlow.collectAsLazyPagingItems()

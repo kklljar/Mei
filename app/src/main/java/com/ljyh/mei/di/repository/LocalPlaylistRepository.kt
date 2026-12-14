@@ -52,8 +52,15 @@ class LocalPlaylistRepository @Inject constructor(private val playlistDao: Playl
         val remoteIds = remote.mapTo(hashSetOf()) { it.id.toString() }
         existing.asSequence()
             .filter { it.type == PlaylistType.NETEAST && it.id !in remoteIds }
-            .filter { now - it.updatedAt > MISSING_PLAYLIST_GRACE_MS }
-            .forEach { playlistDao.deletePlaylistById(it.id) }
+            .forEach { stale ->
+                if (stale.updatedAt <= 0L) {
+                    // Rows written before this timestamp existed have an unknown age; stamp them so
+                    // they get a full grace period instead of being dropped on the first sync.
+                    playlistDao.insertPlaylist(stale.copy(updatedAt = now))
+                } else if (now - stale.updatedAt > MISSING_PLAYLIST_GRACE_MS) {
+                    playlistDao.deletePlaylistById(stale.id)
+                }
+            }
     }
     suspend fun deletePlaylistById(id: String) = playlistDao.deletePlaylistById(id)
     suspend fun touchPlaylist(id: String, timestamp: Long) = playlistDao.touchPlaylist(id, timestamp)
