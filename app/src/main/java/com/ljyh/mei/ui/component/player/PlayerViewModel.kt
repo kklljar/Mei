@@ -179,7 +179,10 @@ class PlayerViewModel @Inject constructor(
             _networkPlaylistsState.value = Resource.Loading
             when (val networkResult = userRepository.getAllUserPlaylists(uid, limit)) {
                 is Resource.Success -> {
-                    localPlaylistRepository.reconcileUserPlaylists(networkResult.data.playlist)
+                    localPlaylistRepository.reconcileUserPlaylists(
+                        networkResult.data.playlist,
+                        remoteComplete = !networkResult.data.more,
+                    )
                     _networkPlaylistsState.value = networkResult
                 }
 
@@ -205,7 +208,10 @@ class PlayerViewModel @Inject constructor(
             val uid = userIdState.value
             if (result is Resource.Success && result.data.code == 200 && uid.isNotBlank()) {
                 when (val playlists = userRepository.getAllUserPlaylists(uid, 100)) {
-                    is Resource.Success -> localPlaylistRepository.reconcileUserPlaylists(playlists.data.playlist)
+                    is Resource.Success -> localPlaylistRepository.reconcileUserPlaylists(
+                        playlists.data.playlist,
+                        remoteComplete = !playlists.data.more,
+                    )
                     is Resource.Error, Resource.Loading -> Unit
                 }
             }

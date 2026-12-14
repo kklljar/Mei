@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.media3.common.util.UnstableApi
+import androidx.paging.filter
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.ljyh.mei.constants.DownloadPathKey
 import com.ljyh.mei.constants.DownloadQuality
@@ -53,6 +54,7 @@ import com.ljyh.mei.ui.screen.Screen
 import com.ljyh.mei.utils.DownloadManager
 import com.ljyh.mei.utils.rememberEnumPreference
 import com.ljyh.mei.utils.rememberPreference
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
@@ -103,12 +105,17 @@ fun PlaylistScreen(
                         supportingContent = { Text("${source.count} 首歌曲") },
                         modifier = Modifier.clickable(enabled = !transferring) {
                             transferring = true
-                            viewModel.transferPlaylistSongs(source.id, id.toString()) { ok, count, total ->
+                            viewModel.transferPlaylistSongs(source.id, id.toString()) { result ->
                                 transferring = false; showTransferPicker = false
-                                val message = when {
-                                    ok -> "已从“${source.title}”添加 $count 首歌曲"
-                                    count > 0 -> "已添加 $count/$total 首，其余歌曲暂无法获取"
-                                    else -> "部分歌曲添加失败"
+                                val message = when (result.outcome) {
+                                    PlaylistTransferOutcome.Transferred ->
+                                        "已从“${source.title}”添加 ${result.added} 首歌曲"
+                                    PlaylistTransferOutcome.Truncated ->
+                                        "已添加 ${result.added}/${result.total} 首，其余歌曲超出接口上限"
+                                    PlaylistTransferOutcome.Empty -> "该歌单没有可转移的歌曲"
+                                    PlaylistTransferOutcome.Failed ->
+                                        if (result.added > 0) "部分歌曲添加失败（已添加 ${result.added} 首）"
+                                        else "转移失败，请检查网络后重试"
                                 }
                                 Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                                 viewModel.getPlaylistDetail(id.toString())
@@ -140,8 +147,15 @@ fun PlaylistScreen(
     var playlistSearchQuery by remember { mutableStateOf("") }
     // Rebuilding this flow re-creates the paging source and refetches every page, so it only
     // depends on the playlist detail and the search query.
-    val pagingFlow = remember(id, playlistDetail, playlistSearchQuery) {
-        viewModel.searchPlaylistTracks(playlistDetail, playlistSearchQuery, removedTrackIds)
+    val basePagingFlow = remember(id, playlistDetail, playlistSearchQuery) {
+        viewModel.searchPlaylistTracks(playlistDetail, playlistSearchQuery)
+    }
+    // The local removal filter is applied outside the cached paging data, so deleting a song hides
+    // its row immediately without rebuilding the paged source.
+    val pagingFlow = remember(basePagingFlow, removedTrackIds) {
+        basePagingFlow.map { pagingData ->
+            pagingData.filter { track -> track.id !in removedTrackIds }
+        }
     }
     val lazyPagingItems = pagingFlow.collectAsLazyPagingItems()
 

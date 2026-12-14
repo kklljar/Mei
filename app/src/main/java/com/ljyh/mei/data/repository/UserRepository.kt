@@ -17,6 +17,7 @@ import com.ljyh.mei.data.network.Resource
 import com.ljyh.mei.data.network.api.EApiService
 import com.ljyh.mei.data.network.api.WeApiService
 import com.ljyh.mei.data.network.safeApiCall
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -49,15 +50,21 @@ class UserRepository(private val apiService: ApiService,private val eApiService:
         }
     }
 
+    /**
+     * Loads every page of the user's playlists and reports whether the list is complete through
+     * [UserPlaylist.more]. A later page failure returns the pages fetched so far as an incomplete
+     * list instead of discarding them; callers must not delete cached rows for incomplete lists.
+     */
     suspend fun getAllUserPlaylists(uid: String, pageSize: Int = 100): Resource<UserPlaylist> {
         return withContext(Dispatchers.IO) {
-            safeApiCall {
-                val playlists = linkedMapOf<Long, UserPlaylist.Playlist>()
-                var offset = 0
-                var pageCount = 0
-                var hasMore: Boolean
-                do {
-                    check(pageCount++ < 100) { "用户歌单分页异常，请稍后重试" }
+            val playlists = linkedMapOf<Long, UserPlaylist.Playlist>()
+            var offset = 0
+            var pageCount = 0
+            var complete = false
+            var failure: Exception? = null
+            while (!complete && pageCount < MAX_USER_PLAYLIST_PAGES) {
+                pageCount++
+                try {
                     val page = apiService.getUserPlaylist(
                         GetUserPlaylist(
                             uid = uid,
@@ -66,16 +73,35 @@ class UserRepository(private val apiService: ApiService,private val eApiService:
                         )
                     )
                     page.playlist.forEach { playlists[it.id] = it }
-                    hasMore = page.more
-                    if (hasMore) {
-                        check(page.playlist.isNotEmpty()) { "用户歌单分页未返回数据" }
+                    if (!page.more) {
+                        complete = true
+                    } else if (page.playlist.isEmpty()) {
+                        failure = IllegalStateException("用户歌单分页未返回数据")
+                        break
+                    } else {
                         offset += page.playlist.size
                     }
-                } while (hasMore)
-                UserPlaylist(code = 200, more = false, playlist = playlists.values.toList())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failure = e
+                    break
+                }
+            }
+            val error = failure
+            when {
+                complete -> Resource.Success(
+                    UserPlaylist(code = 200, more = false, playlist = playlists.values.toList())
+                )
+                // Nothing was fetched: keep the original error semantics so the UI can retry.
+                playlists.isEmpty() -> Resource.Error(error?.message ?: "用户歌单分页异常，请稍后重试")
+                else -> Resource.Success(
+                    UserPlaylist(code = 200, more = true, playlist = playlists.values.toList())
+                )
             }
         }
     }
+
     suspend fun getPhotoAlbum(id: String): Resource<AlbumPhoto> {
         return withContext(Dispatchers.IO) {
             safeApiCall {
@@ -125,5 +151,10 @@ class UserRepository(private val apiService: ApiService,private val eApiService:
                 },
             )
         }
+    }
+
+    private companion object {
+        /** Defensive upper bound for playlist pagination (100 pages of 100 playlists). */
+        const val MAX_USER_PLAYLIST_PAGES = 100
     }
 }

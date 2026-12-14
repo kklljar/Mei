@@ -170,11 +170,11 @@ class PlaybackQueueManager(
 
                 val mediaItems = allIds.map { item ->
                     val base = item.second ?: createPlaceholder(item.first)
-                    // Every queue occurrence keeps a stable entry id for list keys, drag and drop
-                    // and queue snapshots.
+                    // A fresh queue gets fresh entry ids; only placeholder replacement and snapshot
+                    // restore keep an existing id.
                     base.withQueueEntry(
                         base.queueSource ?: QueueSource.fromQueue(queue.id, queue.title),
-                        base.queueEntryId ?: UUID.randomUUID().toString(),
+                        UUID.randomUUID().toString(),
                     )
                 }
 
@@ -434,4 +434,4 @@ class PlaybackQueueManager(
 
 /** Items added later still need a stable identity for list keys, drag sorting and snapshots. */
 private fun MediaItem.withEntryId(): MediaItem =
-    withQueueEntry(queueSource, queueEntryId ?: UUID.randomUUID().toString())
+    withQueueEntry(queueSource, UUID.randomUUID().toString())

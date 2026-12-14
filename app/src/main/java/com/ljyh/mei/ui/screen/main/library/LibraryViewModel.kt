@@ -209,7 +209,10 @@ class LibraryViewModel @Inject constructor(
     private suspend fun syncUserPlaylists(uid: String, limit: Int = 100) {
         when (val networkResult = repository.getAllUserPlaylists(uid, limit)) {
             is Resource.Success -> {
-                localPlaylistRepository.reconcileUserPlaylists(networkResult.data.playlist)
+                localPlaylistRepository.reconcileUserPlaylists(
+                    networkResult.data.playlist,
+                    remoteComplete = !networkResult.data.more,
+                )
             }
             is Resource.Error -> Unit
             Resource.Loading -> Unit

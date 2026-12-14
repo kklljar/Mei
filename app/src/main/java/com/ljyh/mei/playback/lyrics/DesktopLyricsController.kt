@@ -96,6 +96,7 @@ import timber.log.Timber
 
 private const val ACTIVE_TICK_MS = 180L
 private const val PERMISSION_RECHECK_MS = 3_000L
+private const val PERMISSION_RETRY_MS = 3_000L
 private const val MAX_CONSECUTIVE_FAILURES = 6
 
 private class OverlayPermissionMissingException : RuntimeException("Overlay permission is not granted")
@@ -241,6 +242,11 @@ internal class DesktopLyricsController(
                 ACTIVE_TICK_MS
             } catch (error: CancellationException) {
                 throw error
+            } catch (_: OverlayPermissionMissingException) {
+                // A revoked permission is a user-fixable state, not a broken overlay: keep the
+                // switch on, do not spend the failure budget, and resume once it is granted again.
+                hide()
+                PERMISSION_RETRY_MS
             } catch (error: RuntimeException) {
                 failures++
                 Timber.w(error, "Desktop lyrics overlay failed")

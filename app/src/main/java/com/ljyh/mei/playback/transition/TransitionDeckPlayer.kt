@@ -21,7 +21,7 @@ class TransitionDeckPlayer(
     private var released = false
     var onQueueEdited: (() -> Unit)? = null
     var onSeekRequested: (() -> Unit)? = null
-    /** Stop, prepare and pause invalidate a running cross-fade. */
+    /** Stop and prepare invalidate a running cross-fade; pausing keeps the blended pair. */
     var onPlaybackReset: (() -> Unit)? = null
 
     val active: ExoPlayer get() = decks[current]
@@ -88,11 +88,6 @@ class TransitionDeckPlayer(
     override fun handleStop(): ListenableFuture<*> {
         onPlaybackReset?.invoke()
         return super.handleStop()
-    }
-
-    override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
-        if (!playWhenReady) onPlaybackReset?.invoke()
-        return super.handleSetPlayWhenReady(playWhenReady)
     }
 
     override fun handleRelease(): ListenableFuture<*> {

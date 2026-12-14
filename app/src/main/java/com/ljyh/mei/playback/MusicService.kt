@@ -83,7 +83,6 @@ import com.ljyh.mei.playback.transition.TransitionAudioProbe
 import com.ljyh.mei.playback.transition.TransitionDeckPlayer
 import com.ljyh.mei.playback.sleep.SleepDetectionController
 import com.ljyh.mei.playback.source.MediaUriProvider
-import com.ljyh.mei.playback.source.PlaybackSourceInfo
 import com.ljyh.mei.playback.source.MusicLoadErrorHandlingPolicy
 import com.ljyh.mei.data.model.SongEntity
 import com.ljyh.mei.data.model.createPlaceholder
@@ -206,6 +205,8 @@ class MusicService : MediaLibraryService(),
     @Volatile private var restoringQueue = true
     /** Set on the app thread so URL resolution can distinguish preloaded items from the playing one. */
     @Volatile private var currentMediaId: String? = null
+    /** Deduplicates the backup source toast for the current track. */
+    private var lastSourceToastKey: String? = null
 
     // --- USB 独占输出（2.0 移植）---
     @Volatile private var usbExclusiveEnabled = false
@@ -422,18 +423,10 @@ class MusicService : MediaLibraryService(),
 
 
 
+        // Always record the resolved source, including preloads, so the label stays available and
+        // error recovery can reuse it. The toast is raised on the media item transition instead.
         scope.launch {
-            val shown = mutableMapOf<String, PlaybackSourceInfo>()
-            mediaUriProvider.sourceInfo.collect { sources ->
-                sources.forEach { (mediaId, info) ->
-                    if (shown[mediaId] == info) return@forEach
-                    shown[mediaId] = info
-                    if (info.name == "网易云" || info.name == "本地") return@forEach
-                    val detail = listOfNotNull(info.name, info.quality).joinToString(" · ")
-                    Toast.makeText(context, "音源：$detail", Toast.LENGTH_SHORT).show()
-                }
-                shown.keys.retainAll(sources.keys)
-            }
+            mediaUriProvider.sourceInfo.collect { showSourceToastForCurrentTrack() }
         }
         scope.launch {
             var quality = dataStore.data.first()[MusicQualityKey]
@@ -944,13 +937,7 @@ class MusicService : MediaLibraryService(),
                     return@runBlocking dataSpec.buildUpon().setKey(cacheKey).build()
                 }
 
-                val resolved = mediaUriProvider.resolveMedia(
-                    mediaId,
-                    quality,
-                    // Preload resolves the next item before it becomes current. Only the playing
-                    // item records its source, so the source toast waits for onMediaItemTransition.
-                    recordPlayback = currentMediaId == null || currentMediaId == mediaId,
-                )
+                val resolved = mediaUriProvider.resolveMedia(mediaId, quality)
                 dataSpec.buildUpon().setUri(resolved.uri).setKey(resolved.cacheKey).build()
             }
         }
@@ -1064,6 +1051,8 @@ class MusicService : MediaLibraryService(),
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         currentMediaId = mediaItem?.mediaId
+        // A preloaded item already has its source recorded; announce it now that it is playing.
+        showSourceToastForCurrentTrack()
         // 如果成功切歌，重置错误计数器
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
             reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
@@ -1074,6 +1063,21 @@ class MusicService : MediaLibraryService(),
             // 触发 FM 模式检查 (见下文)
             checkFmModeLoadMore()
         }
+    }
+
+    /**
+     * Announces the backup source of the current track only. Preloaded items are deliberately
+     * ignored until they become current, and the same source is never announced twice.
+     */
+    private fun showSourceToastForCurrentTrack() {
+        val mediaId = currentMediaId ?: return
+        val info = mediaUriProvider.sourceInfo.value[mediaId] ?: return
+        if (info.name == "网易云" || info.name == "本地") return
+        val key = "$mediaId|${info.name}|${info.quality}"
+        if (key == lastSourceToastKey) return
+        lastSourceToastKey = key
+        val detail = listOfNotNull(info.name, info.quality).joinToString(" · ")
+        Toast.makeText(context, "音源：$detail", Toast.LENGTH_SHORT).show()
     }
 
     private fun checkFmModeLoadMore() {

@@ -35,18 +35,19 @@ class LocalPlaylistRepository @Inject constructor(private val playlistDao: Playl
                 count = it.trackCount,
                 type = cached?.type ?: PlaylistType.NETEAST,
                 description = cached?.description,
-                // Keep the local timestamps: a remote refresh is not a local edit.
                 createdAt = cached?.createdAt ?: now,
-                updatedAt = cached?.updatedAt ?: now,
+                // updatedAt is the "last seen in a complete remote sync" stamp used by the cleanup
+                // grace period below; an incomplete sync must not refresh it.
+                updatedAt = if (remoteComplete) now else cached?.updatedAt ?: now,
                 playCount = it.playCount,
                 lastPlayTime = cached?.lastPlayTime ?: 0L,
                 localPlayCount = cached?.localPlayCount ?: 0
             )
         }
         insertPlaylists(playlistsToInsert)
-        // A remote list can be incomplete (partial pagination or a truncated response). Only drop
-        // local rows after a complete sync and only once they have been missing for a while, so a
-        // bad response cannot wipe the library.
+        // A remote list can be incomplete (partial pagination or a failed page). Only drop local
+        // rows after a confirmed complete sync, and only once they have been missing from every
+        // complete sync for longer than the grace period, so a bad response cannot wipe the library.
         if (!remoteComplete) return
         val remoteIds = remote.mapTo(hashSetOf()) { it.id.toString() }
         existing.asSequence()

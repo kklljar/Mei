@@ -274,19 +274,23 @@ internal class SmartTransitionController(
     }
 
     fun cancel() {
+        val wasFading = fade != null
         fade = null
-        decks.active.setPauseAtEndOfMediaItems(false)
-        decks.active.volume = 1f
-        decks.standby.pause()
-        decks.standby.stop()
-        decks.standby.clearMediaItems()
-        decks.standby.volume = 0f
         target = null
         targetItem = null
         previewStartedAt = 0L
         previewFinished = false
         incomingEnvelope = emptyList()
         clearAnalysis()
+        // Only a running blend owns the active deck's volume; a prepared standby is always released.
+        if (wasFading) {
+            decks.active.setPauseAtEndOfMediaItems(false)
+            decks.active.volume = 1f
+        }
+        decks.standby.pause()
+        decks.standby.stop()
+        decks.standby.clearMediaItems()
+        decks.standby.volume = 0f
     }
 
     private fun clearAnalysis() {

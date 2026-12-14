@@ -6,7 +6,6 @@ import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
-import androidx.paging.filter
 import com.ljyh.mei.AppContext
 import com.ljyh.mei.constants.MusicQuality
 import com.ljyh.mei.constants.UserIdKey
@@ -50,6 +49,11 @@ class PlaylistViewModel @Inject constructor(
     private val localPlaylistRepository: com.ljyh.mei.di.repository.LocalPlaylistRepository,
     val apiService: ApiService
 ) : ViewModel() {
+    private companion object {
+        /** Server-side cap for `trackIds` in the playlist detail response. */
+        const val SERVER_TRACK_ID_LIMIT = 1000
+    }
+
     private val userIdState = AppContext.instance.dataStore.data
         .map { preferences -> preferences[UserIdKey].orEmpty() }
         .distinctUntilChanged()
@@ -116,11 +120,11 @@ class PlaylistViewModel @Inject constructor(
             val removed = _removedTrackIds.value
             val visibleIds = detail.trackIds.map { it.id }
                 .filterNot { it in removed }
-            // The detail endpoint truncates trackIds for very large playlists. Reordering a partial
-            // list would drop the remainder, so refuse it instead of sending an incomplete order.
-            if (detail.trackCount > 0 && visibleIds.size < detail.trackCount - removed.size) {
+            // Only the hard server cap proves truncation: smaller deficits are usually unavailable
+            // or deduplicated tracks, and refusing to reorder those would be wrong.
+            if (isTrackIdsTruncated(detail)) {
                 return Resource.Error(
-                    "歌单共 ${detail.trackCount} 首，接口仅返回 ${detail.trackIds.size} 首，暂不支持整体排序"
+                    "歌单共 ${detail.trackCount} 首，接口最多返回 ${detail.trackIds.size} 首（上限 $SERVER_TRACK_ID_LIMIT），暂不支持整体排序"
                 )
             }
             val tracksById = detail.tracks.associateBy { it.id }.toMutableMap()
@@ -164,7 +168,6 @@ class PlaylistViewModel @Inject constructor(
     // 分页加载，不是根据歌单id加载，而是根据歌曲id加载
     fun getPlaylistTracks(
         playlistDetailResource: Resource<PlaylistDetail>,
-        removedTrackIds: Set<Long> = emptySet()
     ): Flow<PagingData<MediaMetadata>> {
         return when (playlistDetailResource) {
             is Resource.Success -> {
@@ -173,11 +176,7 @@ class PlaylistViewModel @Inject constructor(
                 // 【本人歌单】直接全量，不分页
                 if (playlist.name.endsWith("喜欢的音乐")) {
                     flowOf(
-                        PagingData.from(
-                            playlist.tracks
-                                .map { it.toMediaMetadata() }
-                                .filterNot { it.id in removedTrackIds }
-                        )
+                        PagingData.from(playlist.tracks.map { it.toMediaMetadata() })
                     )
                 } else {
                     Pager(
@@ -189,9 +188,7 @@ class PlaylistViewModel @Inject constructor(
                                 ids = playlist.trackIds.map { it.id.toString() }
                             )
                         }
-                    ).flow.map { pagingData ->
-                        pagingData.filter { track -> track.id !in removedTrackIds }
-                    }
+                    ).flow
                 }
             }
             else -> flowOf(PagingData.empty())
@@ -202,14 +199,16 @@ class PlaylistViewModel @Inject constructor(
      * Loads every track in a playlist before filtering it.  The playlist detail endpoint only
      * includes an initial batch of tracks, so filtering that batch alone would miss results in
      * larger playlists.
+     *
+     * Locally removed tracks are filtered by the caller, outside the cached paging data, so a
+     * deletion takes effect immediately without rebuilding (and refetching) this flow.
      */
     fun searchPlaylistTracks(
         playlistDetailResource: Resource<PlaylistDetail>,
         query: String,
-        removedTrackIds: Set<Long> = emptySet()
     ): Flow<PagingData<MediaMetadata>> {
         if (playlistDetailResource !is Resource.Success || query.isBlank()) {
-            return getPlaylistTracks(playlistDetailResource, removedTrackIds)
+            return getPlaylistTracks(playlistDetailResource)
         }
 
         val playlist = playlistDetailResource.data.playlist
@@ -228,7 +227,6 @@ class PlaylistViewModel @Inject constructor(
             val matchingTracks = playlist.trackIds
                 .mapNotNull { tracksById[it.id] }
                 .map { it.toMediaMetadata() }
-                .filterNot { it.id in removedTrackIds }
                 .filter { it.matchesPlaylistSearch(query) }
             emit(PagingData.from(matchingTracks))
         }.cachedIn(viewModelScope)
@@ -267,27 +265,39 @@ class PlaylistViewModel @Inject constructor(
     fun transferPlaylistSongs(
         sourceId: String,
         targetId: String,
-        onComplete: (Boolean, Int, Int) -> Unit = { _, _, _ -> },
+        onComplete: (PlaylistTransferResult) -> Unit = {},
     ) {
         viewModelScope.launch {
             val detail = repository.getPlaylistDetail(sourceId)
-            if (detail !is Resource.Success) { onComplete(false, 0, 0); return@launch }
+            if (detail !is Resource.Success) {
+                onComplete(PlaylistTransferResult(PlaylistTransferOutcome.Failed, 0, 0))
+                return@launch
+            }
             val playlist = detail.data.playlist
             val ids = playlist.trackIds.map { it.id }
-            // trackIds is truncated for very large playlists; report the shortfall instead of
-            // claiming a complete transfer.
             val total = playlist.trackCount.coerceAtLeast(ids.size)
+            if (ids.isEmpty()) {
+                onComplete(PlaylistTransferResult(PlaylistTransferOutcome.Empty, 0, total))
+                return@launch
+            }
             var added = 0
-            var ok = ids.isNotEmpty()
+            var failed = false
             ids.map(Long::toString).chunked(100).forEach { chunk ->
                 val result = repository.manipulateTrack("add", targetId, chunk.joinToString(","))
-                if (result is Resource.Success && result.data.code == 200) added += chunk.size else ok = false
+                if (result is Resource.Success && result.data.code == 200) added += chunk.size else failed = true
             }
-            if (total > ids.size) ok = false
-            onComplete(ok, added, total)
+            val outcome = when {
+                failed -> PlaylistTransferOutcome.Failed
+                isTrackIdsTruncated(playlist) -> PlaylistTransferOutcome.Truncated
+                else -> PlaylistTransferOutcome.Transferred
+            }
+            onComplete(PlaylistTransferResult(outcome, added, total))
         }
     }
 
+    /** The detail endpoint caps `trackIds`, so reaching the cap means the tail of the list is missing. */
+    private fun isTrackIdsTruncated(detail: PlaylistDetail.Playlist): Boolean =
+        detail.trackCount > detail.trackIds.size && detail.trackIds.size >= SERVER_TRACK_ID_LIMIT
 
     fun deleteSongFromPlaylist(
         pid: String,
@@ -316,7 +326,10 @@ class PlaylistViewModel @Inject constructor(
             if (uid.isNotEmpty()) {
                 when (val result = userRepository.getAllUserPlaylists(uid, 100)) {
                     is Resource.Success -> {
-                        localPlaylistRepository.reconcileUserPlaylists(result.data.playlist)
+                        localPlaylistRepository.reconcileUserPlaylists(
+                            result.data.playlist,
+                            remoteComplete = !result.data.more,
+                        )
                         _playlist.value = localPlaylistRepository.getPlaylistByAuthor(uid)
                     }
                     is Resource.Error -> {}
@@ -351,7 +364,10 @@ class PlaylistViewModel @Inject constructor(
             if (result is Resource.Success && result.data.code == 200 && uid.isNotBlank()) {
                 when (val playlists = userRepository.getAllUserPlaylists(uid, 100)) {
                     is Resource.Success -> {
-                        localPlaylistRepository.reconcileUserPlaylists(playlists.data.playlist)
+                        localPlaylistRepository.reconcileUserPlaylists(
+                            playlists.data.playlist,
+                            remoteComplete = !playlists.data.more,
+                        )
                         _playlist.value = localPlaylistRepository.getPlaylistByAuthor(uid)
                     }
                     is Resource.Error, Resource.Loading -> Unit
@@ -430,6 +446,26 @@ internal fun Resource<ManipulateTrackResult>.toPlaylistTrackAddOutcome(
         }
         else -> PlaylistTrackAddOutcome.Failed
     }
+
+enum class PlaylistTransferOutcome {
+    /** Every available track was added. */
+    Transferred,
+
+    /** The source playlist has no tracks at all. */
+    Empty,
+
+    /** The list was added, but the source playlist is larger than the interface returned. */
+    Truncated,
+
+    /** A request failed; [PlaylistTransferResult.added] may still be non-zero. */
+    Failed,
+}
+
+data class PlaylistTransferResult(
+    val outcome: PlaylistTransferOutcome,
+    val added: Int,
+    val total: Int,
+)
 
 internal fun MediaMetadata.matchesPlaylistSearch(query: String): Boolean {
     val keyword = query.trim()

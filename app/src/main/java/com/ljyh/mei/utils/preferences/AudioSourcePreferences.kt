@@ -32,15 +32,18 @@ fun Preferences.audioSourceMode(): AudioSourceMode =
  */
 suspend fun DataStore<Preferences>.migrateAudioSourceMode() {
     val preferences = data.first()
-    if (preferences[AudioSourceModeKey] != null) return
     val legacyChoice = preferences[LegacyAlternativeSourceModeKey]
         ?.let { value -> runCatching { AudioSourceMode.valueOf(value) }.getOrNull() }
         ?: preferences[LegacyLxFallbackEnabledKey]?.let { enabled ->
             if (enabled) AudioSourceMode.Lx else AudioSourceMode.Off
         }
-    edit {
-        it[AudioSourceModeKey] = (legacyChoice ?: AudioSourceMode.Off).name
-        it.remove(LegacyLxFallbackEnabledKey)
-        it.remove(LegacyAlternativeSourceModeKey)
+    edit { current ->
+        // Another caller may have persisted a choice after the read above; never overwrite it.
+        if (current[AudioSourceModeKey] == null) {
+            current[AudioSourceModeKey] = (legacyChoice ?: AudioSourceMode.Off).name
+        }
+        // Legacy keys are always dropped, including when a choice already exists.
+        current.remove(LegacyLxFallbackEnabledKey)
+        current.remove(LegacyAlternativeSourceModeKey)
     }
 }
