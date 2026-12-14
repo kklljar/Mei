@@ -99,6 +99,7 @@ internal class SmartTransitionController(
     init {
         decks.onQueueEdited = { cancel() }
         decks.onSeekRequested = { cancel() }
+        decks.onPlaybackReset = { cancel() }
     }
 
     private fun tick() {
@@ -272,7 +273,7 @@ internal class SmartTransitionController(
         clearAnalysis()
     }
 
-    private fun cancel() {
+    fun cancel() {
         fade = null
         decks.active.setPauseAtEndOfMediaItems(false)
         decks.active.volume = 1f
@@ -320,6 +321,7 @@ internal class SmartTransitionController(
         monitorJob.cancel()
         decks.onQueueEdited = null
         decks.onSeekRequested = null
+        decks.onPlaybackReset = null
         cancel()
     }
 

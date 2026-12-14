@@ -103,9 +103,14 @@ fun PlaylistScreen(
                         supportingContent = { Text("${source.count} 首歌曲") },
                         modifier = Modifier.clickable(enabled = !transferring) {
                             transferring = true
-                            viewModel.transferPlaylistSongs(source.id, id.toString()) { ok, count ->
+                            viewModel.transferPlaylistSongs(source.id, id.toString()) { ok, count, total ->
                                 transferring = false; showTransferPicker = false
-                                Toast.makeText(context, if (ok) "已从“${source.title}”添加 $count 首歌曲" else "部分歌曲添加失败", Toast.LENGTH_LONG).show()
+                                val message = when {
+                                    ok -> "已从“${source.title}”添加 $count 首歌曲"
+                                    count > 0 -> "已添加 $count/$total 首，其余歌曲暂无法获取"
+                                    else -> "部分歌曲添加失败"
+                                }
+                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                                 viewModel.getPlaylistDetail(id.toString())
                             }
                         }
@@ -118,11 +123,10 @@ fun PlaylistScreen(
         }
     }
     if (confirmDeletePlaylist) {
-        AlertDialog(
-            onDismissRequest = { if (!deletingPlaylist) confirmDeletePlaylist = false },
-            title = { Text("删除歌单？") },
-            text = { Text("删除后无法恢复，确定要删除这个歌单吗？") },
-            confirmButton = { TextButton(enabled = !deletingPlaylist, onClick = {
+        PlaylistDeleteConfirmDialog(
+            deleting = deletingPlaylist,
+            onDismiss = { if (!deletingPlaylist) confirmDeletePlaylist = false },
+            onConfirm = {
                 deletingPlaylist = true
                 viewModel.deletePlaylist(id.toString()) { success ->
                     deletingPlaylist = false
@@ -130,12 +134,13 @@ fun PlaylistScreen(
                     if (success) navController.navigateUp()
                     else Toast.makeText(context, "删除歌单失败，请重试", Toast.LENGTH_SHORT).show()
                 }
-            }) { Text(if (deletingPlaylist) "删除中…" else "删除") } },
-            dismissButton = { TextButton(enabled = !deletingPlaylist, onClick = { confirmDeletePlaylist = false }) { Text("取消") } },
+            },
         )
     }
     var playlistSearchQuery by remember { mutableStateOf("") }
-    val pagingFlow = remember(id, playlistDetail, playlistSearchQuery, removedTrackIds) {
+    // Rebuilding this flow re-creates the paging source and refetches every page, so it only
+    // depends on the playlist detail and the search query.
+    val pagingFlow = remember(id, playlistDetail, playlistSearchQuery) {
         viewModel.searchPlaylistTracks(playlistDetail, playlistSearchQuery, removedTrackIds)
     }
     val lazyPagingItems = pagingFlow.collectAsLazyPagingItems()
@@ -188,14 +193,14 @@ fun PlaylistScreen(
             is Resource.Success ->{
                 Timber.tag("PlaylistScreen").d(result.data.toString())
                 if(result.data.code!=200){
-                    isSubscribed = false // 回滚为未收藏
+                    isSubscribed = true // 取消失败，恢复为已收藏
                     Toast.makeText(context, "取消收藏失败: 错误码:${result.data.code}", Toast.LENGTH_SHORT).show()
                 }else{
                     Toast.makeText(context, "取消收藏成功", Toast.LENGTH_SHORT).show()
                 }
             }
             is Resource.Error->{
-                isSubscribed = false // 回滚为未收藏
+                isSubscribed = true // 取消失败，恢复为已收藏
                 Toast.makeText(context, "取消收藏失败: ${result.message}", Toast.LENGTH_SHORT).show()
             }
             else -> {}
@@ -233,7 +238,15 @@ fun PlaylistScreen(
         }
     }
 
-    LaunchedEffect(id, playlistDetail, userId, removedTrackIds) {
+    // Removing a song is applied locally: the detail is not refetched and the paging flow is kept.
+    LaunchedEffect(removedTrackIds) {
+        val current = orderItems ?: return@LaunchedEffect
+        val kept = current.filterNot { it.id in removedTrackIds }
+        if (kept.size != current.size) orderItems = kept
+        confirmedOrder = confirmedOrder?.filterNot { it.id in removedTrackIds }
+    }
+
+    LaunchedEffect(id, playlistDetail, userId) {
         if (uiData.isCreator && !isSavingOrder) {
             isPreparingOrder = true
             when (val result = viewModel.loadTracksForReorder(id)) {
@@ -502,4 +515,26 @@ fun PlaylistScreen(
             onBack = { navController.popBackStack() }
         )
     }
+}
+
+/** Shared confirmation for deleting a playlist from the detail page and the library list. */
+@Composable
+fun PlaylistDeleteConfirmDialog(
+    deleting: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = { if (!deleting) onDismiss() },
+        title = { Text("删除歌单？") },
+        text = { Text("删除后无法恢复，确定要删除这个歌单吗？") },
+        confirmButton = {
+            TextButton(enabled = !deleting, onClick = onConfirm) {
+                Text(if (deleting) "删除中…" else "删除")
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !deleting, onClick = onDismiss) { Text("取消") }
+        },
+    )
 }

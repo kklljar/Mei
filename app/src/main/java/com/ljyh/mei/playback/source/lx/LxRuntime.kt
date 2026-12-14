@@ -45,9 +45,16 @@ class LxRuntime(
                 js.evaluate<Any?>("__meiHost.setup($info)")
                 js.evaluate<Any?>(code, filename = "user-source.js")
                 val raw = js.evaluate<String>("__meiHost.capabilities()")
-                val sources = lxJson.decodeFromString<Map<String, LxCapability>>(raw)
-                    .filter { (id, c) -> id in setOf("wy", "tx", "kw", "kg", "mg", "local") && c.type == "music" && "musicUrl" in c.actions }
-                require(sources.isNotEmpty()) { "Script has no musicUrl capability" }
+                val declared = lxJson.decodeFromString<Map<String, LxCapability>>(raw)
+                val sources = declared.filter { (id, c) ->
+                    id in SUPPORTED_PLATFORMS && c.type == "music" && "musicUrl" in c.actions
+                }
+                // Fail the import explicitly instead of silently registering nothing.
+                require(sources.isNotEmpty()) {
+                    val unsupported = declared.keys - sources.keys
+                    if (unsupported.isEmpty()) "Script has no musicUrl capability"
+                    else "Script declares unsupported sources: ${unsupported.joinToString()}"
+                }
                 Session(js, sources).block()
             } finally { http.close(); js.close() }
         }
@@ -67,5 +74,9 @@ class LxRuntime(
             js.evaluate<Any?>("__meiHost.request(${JsonPrimitive(key)}, $request)")
             return js.evaluate<String>("__meiHost.result(${JsonPrimitive(key)})")
         }
+    }
+
+    private companion object {
+        val SUPPORTED_PLATFORMS = setOf("wy", "tx", "kw", "kg", "mg", "local")
     }
 }

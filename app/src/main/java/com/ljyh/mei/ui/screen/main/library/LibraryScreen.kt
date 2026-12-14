@@ -15,9 +15,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import android.widget.Toast
 import com.ljyh.mei.constants.CookieKey
 import com.ljyh.mei.constants.UserAvatarUrlKey
 import com.ljyh.mei.constants.UserIdKey
@@ -27,6 +29,7 @@ import com.ljyh.mei.data.network.Resource
 import com.ljyh.mei.ui.component.utils.rememberDeviceInfo
 import com.ljyh.mei.ui.local.LocalNavController
 import com.ljyh.mei.ui.screen.Screen
+import com.ljyh.mei.ui.screen.playlist.PlaylistDeleteConfirmDialog
 import com.ljyh.mei.ui.screen.main.library.component.ImmersiveBackground
 import com.ljyh.mei.ui.screen.main.library.component.LibraryMobileLayout
 import com.ljyh.mei.ui.screen.main.library.component.LibraryTabletLayout
@@ -40,6 +43,7 @@ fun LibraryScreen(
 ) {
     val navController = LocalNavController.current
     val device = rememberDeviceInfo()
+    val context = LocalContext.current
     val account by viewModel.account.collectAsStateWithLifecycle()
     val libraryUiState by viewModel.libraryUiState.collectAsStateWithLifecycle()
     val photoAlbum by viewModel.photoAlbum.collectAsStateWithLifecycle()
@@ -53,6 +57,8 @@ fun LibraryScreen(
 
     // State
     var showPhotoPicker by remember { mutableStateOf(false) }
+    var playlistToDelete by remember { mutableStateOf<com.ljyh.mei.data.model.room.Playlist?>(null) }
+    var deletingPlaylist by remember { mutableStateOf(false) }
     val tabTitles = listOf("创建歌单", "收藏歌单", "收藏专辑")
     val accountProfile = (account as? Resource.Success)?.data?.profile
     val profileSignature = accountProfile?.signature.orEmpty()
@@ -158,8 +164,29 @@ fun LibraryScreen(
                         onPlaylistClick = { id ->
                             Screen.PlayList.navigate(navController) { addPath(id) }
                         },
+                        onDeletePlaylist = { id ->
+                            playlistToDelete = contentState.createdPlaylists.firstOrNull { it.id == id }
+                        },
                         onAlbumClick = { id ->
                             Screen.Album.navigate(navController) { addPath(id) }
+                        },
+                    )
+                }
+
+                val target = playlistToDelete
+                if (target != null) {
+                    PlaylistDeleteConfirmDialog(
+                        deleting = deletingPlaylist,
+                        onDismiss = { if (!deletingPlaylist) playlistToDelete = null },
+                        onConfirm = {
+                            deletingPlaylist = true
+                            viewModel.deletePlaylist(target.id) { success ->
+                                deletingPlaylist = false
+                                playlistToDelete = null
+                                if (!success) {
+                                    Toast.makeText(context, "删除歌单失败，请重试", Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         },
                     )
                 }

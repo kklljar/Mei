@@ -34,9 +34,28 @@ internal fun JsonObject.string(key: String, default: String = ""): String =
 internal fun JsonObject.long(key: String, default: Long = 0): Long =
     (get(key) as? JsonPrimitive)?.longOrNull ?: default
 
-/** Never infer the duration of returned audio from a catalog song's duration. */
+/**
+ * Decides whether returned audio is a trial clip.
+ *
+ * - An explicit declaration from the interface always wins.
+ * - Unknown durations (probe failures) never count as a trial.
+ * - Tracks of 30 seconds or less are only treated as trial clips when the catalog duration is
+ *   clearly longer than the returned audio, so real short tracks are not rejected.
+ */
 object PreviewPolicy {
-    fun isPreview(durationMs: Long?): Boolean = durationMs != null && durationMs in 0..30_000
+    private const val SHORT_TRACK_MS = 30_000L
+
+    fun isPreview(
+        durationMs: Long?,
+        expectedDurationMs: Long? = null,
+        declaredPreview: Boolean = false,
+    ): Boolean {
+        if (declaredPreview) return true
+        val actual = durationMs?.takeIf { it > 0 } ?: return false
+        val expected = expectedDurationMs?.takeIf { it > 0 } ?: return false
+        if (expected <= SHORT_TRACK_MS) return false
+        return actual <= SHORT_TRACK_MS && actual * 2 < expected
+    }
     fun qualities(requested: String, available: List<String>): List<String> {
         val ordered = listOf("128k", "320k", "flac", "flac24bit")
         val target = when (requested.lowercase()) {

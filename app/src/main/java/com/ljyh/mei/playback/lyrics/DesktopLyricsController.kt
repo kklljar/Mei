@@ -9,6 +9,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.DisplayMetrics
@@ -81,8 +82,10 @@ import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeLine
 import com.mocharealm.accompanist.lyrics.ui.composable.lyrics.KaraokeLineText
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -90,6 +93,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import timber.log.Timber
+
+private const val ACTIVE_TICK_MS = 180L
+private const val PERMISSION_RECHECK_MS = 3_000L
+private const val MAX_CONSECUTIVE_FAILURES = 6
+
+private class OverlayPermissionMissingException : RuntimeException("Overlay permission is not granted")
 
 private data class OverlaySettings(
     val enabled: Boolean,
@@ -153,6 +162,8 @@ internal class DesktopLyricsController(
     private var overlayEnabled = false
     private var savedX: Int? = null
     private var savedY: Int? = null
+    private var overlayPermissionGranted = false
+    private var overlayPermissionCheckedAt: Long? = null
 
     fun start() {
         scope.launch {
@@ -197,19 +208,7 @@ internal class DesktopLyricsController(
                         val snapshot = preferences.first()
                         savedX = snapshot[DesktopLyricsXKey]
                         savedY = snapshot[DesktopLyricsYKey]
-                        ticker = launch {
-                            while (isActive) {
-                                try {
-                                    refresh()
-                                } catch (error: RuntimeException) {
-                                    Timber.e(error, "Desktop lyrics overlay failed")
-                                    hide()
-                                    // Do not permanently kill desktop lyrics after one transient
-                                    // WindowManager failure. The next iteration retries the overlay.
-                                }
-                                delay(180)
-                            }
-                        }
+                        ticker = launch { runTicker() }
                     } else if (!settings.enabled) {
                         overlayEnabled = false
                         ticker?.cancel()
@@ -229,8 +228,58 @@ internal class DesktopLyricsController(
         hide()
     }
 
+    /**
+     * Ticks the overlay at video rate while it is healthy. Failures back off (1s → 5s → 30s) and a
+     * persistently broken overlay stops the ticker instead of retrying every 180 ms.
+     */
+    private suspend fun runTicker() {
+        var failures = 0
+        while (currentCoroutineContext().isActive) {
+            val nextDelay = try {
+                refresh()
+                if (window != null) failures = 0
+                ACTIVE_TICK_MS
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: RuntimeException) {
+                failures++
+                Timber.w(error, "Desktop lyrics overlay failed")
+                hide()
+                if (failures >= MAX_CONSECUTIVE_FAILURES) {
+                    Timber.w("Desktop lyrics stopped after %d consecutive failures", failures)
+                    overlayEnabled = false
+                    ticker = null
+                    hide()
+                    return
+                }
+                overlayRetryDelay(failures)
+            }
+            delay(nextDelay)
+        }
+    }
+
+    private fun overlayRetryDelay(failures: Int): Long = when {
+        failures <= 1 -> 1_000L
+        failures <= 3 -> 5_000L
+        else -> 30_000L
+    }
+
+    /** Called once per tick, but only re-queried every few seconds or when it was never granted. */
+    private fun hasOverlayPermission(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val checkedAt = overlayPermissionCheckedAt
+        if (!overlayPermissionGranted || checkedAt == null ||
+            now - checkedAt >= PERMISSION_RECHECK_MS
+        ) {
+            overlayPermissionCheckedAt = now
+            overlayPermissionGranted = Settings.canDrawOverlays(context)
+        }
+        return overlayPermissionGranted
+    }
+
     private fun refresh() {
-        if (!Settings.canDrawOverlays(context) || player.currentMediaItem == null) {
+        if (!hasOverlayPermission()) throw OverlayPermissionMissingException()
+        if (player.currentMediaItem == null) {
             hide()
             return
         }
@@ -336,6 +385,8 @@ internal class DesktopLyricsController(
             lifecycle.destroy()
             Timber.w(error, "Could not show desktop lyrics overlay")
             hide()
+            // Let the ticker apply its retry backoff instead of looping every tick.
+            throw error
         }
     }
 

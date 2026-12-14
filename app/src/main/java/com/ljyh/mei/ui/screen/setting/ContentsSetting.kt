@@ -166,9 +166,9 @@ fun ContentsSetting(
             )
 
             PreferenceGroupTitle(title = "备用音源")
-            val (audioSourceModeStr, onAudioSourceModeChange) = rememberPreference(AudioSourceModeKey, defaultValue = AudioSourceMode.Lx.name)
+            val (audioSourceModeStr, onAudioSourceModeChange) = rememberPreference(AudioSourceModeKey, defaultValue = AudioSourceMode.Off.name)
             val selectedMode = runCatching { AudioSourceMode.valueOf(audioSourceModeStr) }
-                .getOrDefault(AudioSourceMode.Lx)
+                .getOrDefault(AudioSourceMode.Off)
             ListPreference(
                 title = { Text("备用音源解析顺序") },
                 description = "网易云不可用时先尝试所选音源；无结果后自动尝试另一种",

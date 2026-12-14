@@ -23,6 +23,9 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
@@ -51,6 +54,7 @@ fun PlaylistItem(
     onClick: (String) -> Unit
 ) {
     var offset by remember { mutableFloatStateOf(0f) }
+    var menuExpanded by remember { mutableStateOf(false) }
     val revealWidth = with(LocalDensity.current) { 96.dp.toPx() }
     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))) {
         if (onDelete != null) {
@@ -88,10 +92,11 @@ fun PlaylistItem(
                     onDragCancel = { offset = 0f },
                 )
             }
-            .then(if (onDelete != null) Modifier.combinedClickable(
+            .combinedClickable(
                 onClick = { if (offset < 0f) offset = 0f else onClick(playlist.id) },
-                onLongClick = { onDelete(playlist.id) },
-            ) else Modifier.combinedClickable(onClick = { onClick(playlist.id) })),
+                // A long press opens the action menu; deleting always goes through confirmation.
+                onLongClick = onDelete?.let { { menuExpanded = true } },
+            ),
         verticalAlignment = Alignment.CenterVertically,
 
         ) {
@@ -125,6 +130,23 @@ fun PlaylistItem(
             )
         }
 
+        }
+
+        if (onDelete != null) {
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+            ) {
+                DropdownMenuItem(
+                    text = { Text("删除歌单") },
+                    leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        offset = 0f
+                        onDelete(playlist.id)
+                    },
+                )
+            }
         }
     }
 }

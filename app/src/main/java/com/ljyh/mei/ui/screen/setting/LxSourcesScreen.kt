@@ -79,7 +79,7 @@ import kotlinx.coroutines.flow.collectLatest
 fun LxSourcesScreen(scrollBehavior: TopAppBarScrollBehavior, viewModel: LxSourcesViewModel = hiltViewModel()) {
     val navController = LocalNavController.current
     val context = LocalContext.current
-    val (audioSourceMode, onAudioSourceModeChange) = rememberEnumPreference(AudioSourceModeKey, AudioSourceMode.Lx)
+    val (audioSourceMode, onAudioSourceModeChange) = rememberEnumPreference(AudioSourceModeKey, AudioSourceMode.Off)
     val scripts by viewModel.scripts.collectAsState()
     val statuses by viewModel.status.collectAsState()
     val busy by viewModel.busy.collectAsState()

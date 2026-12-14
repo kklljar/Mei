@@ -29,6 +29,7 @@ import javax.inject.Inject
 class LibraryViewModel @Inject constructor(
     private val repository: UserRepository,
     private val localPlaylistRepository: LocalPlaylistRepository,
+    private val playlistRepository: com.ljyh.mei.data.repository.PlaylistRepository,
 ):ViewModel() {
     private val _account = MutableStateFlow<Resource<UserAccount>>(Resource.Loading)
     val account: StateFlow<Resource<UserAccount>> = _account
@@ -191,6 +192,18 @@ class LibraryViewModel @Inject constructor(
 
     fun selectSection(section: LibrarySection) {
         selectedSection.value = section
+    }
+
+    /** Deletes an owned playlist; the cached row is only dropped once the server confirms it. */
+    fun deletePlaylist(id: String, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val success = when (val result = playlistRepository.deletePlaylist(id)) {
+                is Resource.Success -> result.data.code == 200
+                else -> false
+            }
+            if (success) localPlaylistRepository.deletePlaylistById(id)
+            onResult(success)
+        }
     }
 
     private suspend fun syncUserPlaylists(uid: String, limit: Int = 100) {

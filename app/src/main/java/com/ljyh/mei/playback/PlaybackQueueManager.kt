@@ -14,11 +14,16 @@ import com.ljyh.mei.data.model.toMediaMetadata
 import com.ljyh.mei.data.network.api.ApiService
 import com.ljyh.mei.data.network.api.WeApiService
 import com.ljyh.mei.playback.queue.Queue
+import com.ljyh.mei.playback.queue.QueueSource
+import com.ljyh.mei.playback.queue.queueEntryId
+import com.ljyh.mei.playback.queue.queueSource
+import com.ljyh.mei.playback.queue.withQueueEntry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 class PlaybackQueueManager(
@@ -54,7 +59,7 @@ class PlaybackQueueManager(
             player.repeatMode = Player.REPEAT_MODE_ALL
 
             // 2. 立即添加种子歌曲并播放 (保证 UI 立即显示正确的封面和标题)
-            player.addMediaItem(seedItem)
+            player.addMediaItem(seedItem.withQueueEntry(QueueSource(QueueSource.Type.RADIO, "fm", "私人 FM")))
             player.prepare()
             player.play()
 
@@ -95,7 +100,10 @@ class PlaybackQueueManager(
                 // 过滤掉当前正在播放的 ID，防止重复
                 val items = response.data
                     .filter { it.id.toString() != currentId }
-                    .map { it.toMediaMetadata().toMediaItem() }
+                    .map {
+                        it.toMediaMetadata().toMediaItem()
+                            .withQueueEntry(QueueSource(QueueSource.Type.RADIO, "fm", "私人 FM"))
+                    }
 
                 withContext(Dispatchers.Main) {
                     // 追加到列表末尾
@@ -160,7 +168,15 @@ class PlaybackQueueManager(
                     return@launch
                 }
 
-                val mediaItems = allIds.map { item -> item.second ?: createPlaceholder(item.first) }
+                val mediaItems = allIds.map { item ->
+                    val base = item.second ?: createPlaceholder(item.first)
+                    // Every queue occurrence keeps a stable entry id for list keys, drag and drop
+                    // and queue snapshots.
+                    base.withQueueEntry(
+                        base.queueSource ?: QueueSource.fromQueue(queue.id, queue.title),
+                        base.queueEntryId ?: UUID.randomUUID().toString(),
+                    )
+                }
 
                 // 2. 停止并重置
                 player.stop()
@@ -340,7 +356,14 @@ class PlaybackQueueManager(
 
                             // 只有当它是占位符，或者我们要强制刷新时才替换
                             if (isStillPlaceholder) {
-                                player.replaceMediaItem(index, newItem)
+                                // Keep the queue entry identity when the placeholder is replaced.
+                                player.replaceMediaItem(
+                                    index,
+                                    newItem.withQueueEntry(
+                                        currentItem.queueSource,
+                                        currentItem.queueEntryId ?: UUID.randomUUID().toString(),
+                                    ),
+                                )
                             }
                         }
                     }
@@ -354,7 +377,7 @@ class PlaybackQueueManager(
      */
     fun addToQueue(items: List<MediaItem>) {
         scope.launch(Dispatchers.Main) {
-            player.addMediaItems(items)
+            player.addMediaItems(items.map { it.withEntryId() })
 
             if (player.playbackState == Player.STATE_IDLE) {
                 player.prepare()
@@ -369,7 +392,7 @@ class PlaybackQueueManager(
         scope.launch(Dispatchers.Main) {
             val insertIndex =
                 if (player.mediaItemCount == 0) 0 else player.currentMediaItemIndex + 1
-            player.addMediaItems(insertIndex, items)
+            player.addMediaItems(insertIndex, items.map { it.withEntryId() })
 
             if (player.playbackState == Player.STATE_IDLE) {
                 player.prepare()
@@ -408,3 +431,7 @@ class PlaybackQueueManager(
         object Empty : QueueState()
     }
 }
+
+/** Items added later still need a stable identity for list keys, drag sorting and snapshots. */
+private fun MediaItem.withEntryId(): MediaItem =
+    withQueueEntry(queueSource, queueEntryId ?: UUID.randomUUID().toString())

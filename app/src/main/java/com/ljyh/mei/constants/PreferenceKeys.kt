@@ -112,15 +112,6 @@ val DownloadQualityKey = stringPreferencesKey("downloadQuality")
 val EmbedOriginalTtmlKey = booleanPreferencesKey("embedOriginalTtml")
 val QqTimeoutKey = stringPreferencesKey("qq_timeout")
 val SearchHistoryKey = stringPreferencesKey("searchHistory")
-val LxFallbackEnabledKey = booleanPreferencesKey("lxFallbackEnabled")
-val LxSourceUrlsKey = stringPreferencesKey("lxSourceUrls")
-val AlternativeSourceModeKey = stringPreferencesKey("alternativeSourceMode")
-
-enum class AlternativeSourceMode(val label: String) {
-    Off("关闭"),
-    Lx("LX 自定义音源"),
-    Unblock("多平台解灰")
-}
 
 enum class QqTimeout(val seconds: Int, val label: String) {
     Sec3(3, "3秒"),

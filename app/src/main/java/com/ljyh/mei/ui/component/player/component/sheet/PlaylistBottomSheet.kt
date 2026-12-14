@@ -128,10 +128,10 @@ fun PlaylistContent(
         ) {
             itemsIndexed(
                 mediaItems,
-                key = { index, item -> "${item.queueEntryId ?: item.mediaId}:$index" }) { index, mediaItem ->
+                key = { _, item -> item.queueEntryId ?: item.mediaId }) { index, mediaItem ->
                 ReorderableItem(
                     reorderableLazyListState,
-                    key = "${mediaItem.queueEntryId ?: mediaItem.mediaId}:$index"
+                    key = mediaItem.queueEntryId ?: mediaItem.mediaId
                 ) { isDragging ->
                     mediaItem.metadata?.let {
                         PlaylistItem(

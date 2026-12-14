@@ -48,9 +48,12 @@ class LxSourceResolver @Inject constructor(
                                     catch (c: CancellationException) { throw c }
                                     catch (_: Exception) { continue }
                                     val duration = probe.durationMs(url)
-                                    if (duration == null || PreviewPolicy.isPreview(duration)) continue
                                     val expectedDuration = candidate.durationMs.takeIf { it > 0 } ?: target.durationMs
-                                    if (expectedDuration > 30_000 && kotlin.math.abs(expectedDuration - duration) > 15_000) continue
+                                    if (PreviewPolicy.isPreview(duration, expectedDuration)) continue
+                                    // An unknown duration is a probe failure, not a confirmed preview.
+                                    if (duration != null && expectedDuration > 30_000 &&
+                                        kotlin.math.abs(expectedDuration - duration) > 15_000
+                                    ) continue
                                     store.status(script.id, "可用 · ${sourceDisplayName(source)} · $type")
                                     return@platform LxAudio(url, script.id, source, candidate.musicInfo.string("songmid"), type)
                                 }

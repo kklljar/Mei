@@ -83,9 +83,13 @@ class MediaUriProvider @Inject constructor(
                         val response = apiService.getSongUrlV1(GetSongUrlV1(ids = "[$mediaId]", level = quality))
                         val data = response.data.firstOrNull { it.id.toString() == mediaId } ?: response.data.firstOrNull()
                         val url = data?.url?.takeIf { it.isNotBlank() }
-                        if (url != null && data.freeTrialInfo == null) {
-                            val duration = data.time?.takeIf { it > 0 }?.toLong() ?: probe.durationMs(url)
-                            if (duration != null && !PreviewPolicy.isPreview(duration)) {
+                        if (url != null) {
+                            // The interface reports the full track length, so a real short track
+                            // stays playable; only an explicit trial declaration, or audio clearly
+                            // shorter than the declared length, counts as a preview. Unknown
+                            // lengths never veto the source.
+                            val expected = data.time.takeIf { it > 0 }?.toLong()
+                            if (!PreviewPolicy.isPreview(expected, expected, data.freeTrialInfo != null)) {
                                 val resolved = CachedUrl(url, System.currentTimeMillis() + 10 * 60_000, baseKey,
                                     "netease", PlaybackSourceInfo("网易云", data.level), recoveryKey)
                                 urlCache[lookupKey] = resolved
@@ -118,8 +122,9 @@ class MediaUriProvider @Inject constructor(
                                 val identity = "legacy|${candidate.track.id.source}|${candidate.track.id.value}"
                                 if (identity in excluded) false else {
                                     val duration = probe.durationMs(candidate.url)
-                                    duration != null && !PreviewPolicy.isPreview(duration) &&
-                                        (target.durationMs <= 0 || kotlin.math.abs(target.durationMs - duration) <= 15_000)
+                                    !PreviewPolicy.isPreview(duration, target.durationMs) &&
+                                        (duration == null || target.durationMs <= 0 ||
+                                            kotlin.math.abs(target.durationMs - duration) <= 15_000)
                                 }
                             }
                         }?.let { audio ->

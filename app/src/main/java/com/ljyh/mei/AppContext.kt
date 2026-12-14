@@ -14,7 +14,12 @@ import okhttp3.OkHttpClient
 import com.ljyh.mei.constants.ImageCacheLimitMbKey
 import com.ljyh.mei.utils.dataStore
 import com.ljyh.mei.utils.image.ArtworkRequestInterceptor
+import com.ljyh.mei.utils.preferences.migrateAudioSourceMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 @HiltAndroidApp
@@ -22,6 +27,10 @@ class AppContext : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // Runs once: backup audio sources default to Off and legacy switches are migrated.
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            runCatching { dataStore.migrateAudioSourceMode() }
+        }
     }
 
     companion object {

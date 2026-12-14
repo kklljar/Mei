@@ -28,6 +28,21 @@
     return id;
   };
   globalThis.clearTimeout = id => { if (timers.delete(String(id))) clearTimer(String(id)); };
+  globalThis.setInterval = (fn, timeout = 0, ...args) => {
+    if (typeof fn !== 'function') throw new TypeError('Callback must be a function');
+    if (timers.size >= 64) throw new Error('Too many timers');
+    const id = String(++nextId);
+    const period = Math.max(1, Number(timeout) || 0);
+    const run = () => {
+      if (!timers.has(id)) return;
+      fn(...args);
+      if (timers.has(id)) globalThis.setTimeout(run, period);
+    };
+    timers.set(id, true);
+    globalThis.setTimeout(run, period);
+    return id;
+  };
+  globalThis.clearInterval = id => globalThis.clearTimeout(id);
   globalThis.console = Object.freeze({log(){}, info(){}, warn(){}, error(){}, debug(){}});
   const lx = {
     version:'2.0.0', env:'mobile', EVENT_NAMES:events,
@@ -69,6 +84,7 @@
         md5:value => codec({op:'md5', value:typeof value === 'string' ? value : bytes(value)}),
         randomBytes:size => new Uint8Array(codec({op:'random', size})),
         aesEncrypt:(value, mode, key, iv) => new Uint8Array(codec({op:'aes', value:bytes(value), mode, key:bytes(key), iv:bytes(iv)})),
+        aesDecrypt:(value, mode, key, iv) => new Uint8Array(codec({op:'aes', decrypt:true, value:bytes(value), mode, key:bytes(key), iv:bytes(iv)})),
         rsaEncrypt:(value, key) => new Uint8Array(codec({op:'rsa', value:bytes(value), key}))
       })
     })

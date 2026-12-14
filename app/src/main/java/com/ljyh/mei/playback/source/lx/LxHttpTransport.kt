@@ -14,7 +14,7 @@ import kotlin.coroutines.resumeWithException
 /** Deliberately independent of authenticated application clients and cookie stores. */
 class LxHttpTransport(private val client: OkHttpClient = anonymousClient) : AutoCloseable {
     private val calls = ConcurrentHashMap<String, Call>()
-    private val cancelled = ConcurrentHashMap.newKeySet<String>()
+    private val cancelled = ConcurrentHashMap<String, Long>()
 
     suspend fun request(raw: String): String {
         require(raw.length <= 2 * 1024 * 1024)
@@ -47,7 +47,7 @@ class LxHttpTransport(private val client: OkHttpClient = anonymousClient) : Auto
         synchronized(calls) {
             require(calls.size < 16) { "Too many concurrent requests" }
             calls[id] = call
-            if (cancelled.remove(id)) call.cancel()
+            if (cancelled.remove(id) != null) call.cancel()
         }
         return try {
             suspendCancellableCoroutine { cont ->
@@ -80,12 +80,20 @@ class LxHttpTransport(private val client: OkHttpClient = anonymousClient) : Auto
     }
 
     fun cancel(id: String) {
-        if (cancelled.size < 128) cancelled.add(id)
         calls.remove(id)?.cancel()
+        // Pending cancellations are short-lived tombstones: expire them so the set cannot grow
+        // forever and later requests with recycled ids are not cancelled by a stale entry.
+        val now = System.currentTimeMillis()
+        if (cancelled.size >= MAX_CANCELLED) {
+            cancelled.entries.removeAll { now - it.value > CANCELLED_TTL_MS }
+        }
+        if (cancelled.size < MAX_CANCELLED) cancelled[id] = now
     }
     override fun close() { calls.values.forEach(Call::cancel); calls.clear(); cancelled.clear() }
     companion object {
         private const val MAX_BODY = 2L * 1024 * 1024
+        private const val MAX_CANCELLED = 128
+        private const val CANCELLED_TTL_MS = 60_000L
         private val anonymousClient = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS).callTimeout(10, TimeUnit.SECONDS).build()
     }

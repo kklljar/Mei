@@ -11,6 +11,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
 import androidx.compose.ui.text.toLowerCase
@@ -68,7 +69,6 @@ import com.ljyh.mei.constants.AutoEqEnabledKey
 import com.ljyh.mei.constants.AutoEqIntensityKey
 import com.ljyh.mei.constants.MusicQuality
 import com.ljyh.mei.constants.MusicQualityKey
-import com.ljyh.mei.constants.NoAudioSourceKey
 import com.ljyh.mei.constants.RepeatModeKey
 import com.ljyh.mei.constants.UserAgent
 import com.ljyh.mei.data.repository.AutoEqRepository
@@ -204,6 +204,8 @@ class MusicService : MediaLibraryService(),
 
     private var queueSaveJob: Job? = null
     @Volatile private var restoringQueue = true
+    /** Set on the app thread so URL resolution can distinguish preloaded items from the playing one. */
+    @Volatile private var currentMediaId: String? = null
 
     // --- USB 独占输出（2.0 移植）---
     @Volatile private var usbExclusiveEnabled = false
@@ -686,6 +688,18 @@ class MusicService : MediaLibraryService(),
         }
     }
 
+    /** Best effort: background activity starts may be blocked, the toast already explains why. */
+    private fun requestOverlayPermission() {
+        runCatching {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.onFailure { Timber.tag("MusicService").w(it, "Cannot open overlay permission settings") }
+    }
+
     private inner class LibrarySessionCallback : MediaLibrarySession.Callback {
         override fun onConnect(
             session: MediaSession,
@@ -722,7 +736,14 @@ class MusicService : MediaLibraryService(),
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
             }
             scope.launch {
-                desktopLyricsEnabled = !(dataStore.data.first()[DesktopLyricsEnabledKey] ?: false)
+                val enabled = dataStore.data.first()[DesktopLyricsEnabledKey] ?: false
+                if (!enabled && !Settings.canDrawOverlays(this@MusicService)) {
+                    // Never persist an enabled switch that cannot draw the overlay.
+                    Toast.makeText(context, "开启桌面歌词需要悬浮窗权限，请先授权", Toast.LENGTH_LONG).show()
+                    requestOverlayPermission()
+                    return@launch
+                }
+                desktopLyricsEnabled = !enabled
                 dataStore.edit { it[DesktopLyricsEnabledKey] = desktopLyricsEnabled }
                 updateDesktopLyricsNotificationButton()
             }
@@ -748,6 +769,8 @@ class MusicService : MediaLibraryService(),
 
     private fun reprepareCurrentTrack() {
         if (player.mediaItemCount == 0) return
+        // The current item is reloaded here, so an in-flight blend would keep the stale deck.
+        transitionController.cancel()
         val index = player.currentMediaItemIndex
         val position = player.currentPosition.coerceAtLeast(0L)
         val playWhenReady = player.playWhenReady
@@ -856,6 +879,8 @@ class MusicService : MediaLibraryService(),
 
     private suspend fun reprepareUsbTrack() {
         if (player.mediaItemCount == 0) return
+        // Switching output must not overlap the previous deck with the new one.
+        transitionController.cancel()
         val index = player.currentMediaItemIndex
         val mediaId = player.currentMediaItem?.mediaId
         val position = player.currentPosition.coerceAtLeast(0L)
@@ -919,7 +944,13 @@ class MusicService : MediaLibraryService(),
                     return@runBlocking dataSpec.buildUpon().setKey(cacheKey).build()
                 }
 
-                val resolved = mediaUriProvider.resolveMedia(mediaId, quality)
+                val resolved = mediaUriProvider.resolveMedia(
+                    mediaId,
+                    quality,
+                    // Preload resolves the next item before it becomes current. Only the playing
+                    // item records its source, so the source toast waits for onMediaItemTransition.
+                    recordPlayback = currentMediaId == null || currentMediaId == mediaId,
+                )
                 dataSpec.buildUpon().setUri(resolved.uri).setKey(resolved.cacheKey).build()
             }
         }
@@ -1032,6 +1063,7 @@ class MusicService : MediaLibraryService(),
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        currentMediaId = mediaItem?.mediaId
         // 如果成功切歌，重置错误计数器
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
             reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {

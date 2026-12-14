@@ -64,6 +64,7 @@ fun LibraryMobileLayout(
     albums: List<Album>,
     onAvatarClick: () -> Unit,
     onPlaylistClick: (String) -> Unit,
+    onDeletePlaylist: ((String) -> Unit)? = null,
     onAlbumClick: (String) -> Unit
 ) {
     val navController = LocalNavController.current
@@ -114,9 +115,13 @@ fun LibraryMobileLayout(
             0 -> { // 创建歌单
                 if (createdPlaylists.isEmpty()) item { EmptyState("暂无创建歌单") }
                 else items(createdPlaylists, key = { it.id }) { playlist ->
-                    PlaylistItem(playlist) {
-                        Screen.PlayList.navigate(navController) { addPath(playlist.id) }
-                    }
+                    PlaylistItem(
+                        playlist = playlist,
+                        onDelete = onDeletePlaylist,
+                        onClick = {
+                            Screen.PlayList.navigate(navController) { addPath(playlist.id) }
+                        },
+                    )
                 }
             }
 

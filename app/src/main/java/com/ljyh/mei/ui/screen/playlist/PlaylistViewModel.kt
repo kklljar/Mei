@@ -113,8 +113,16 @@ class PlaylistViewModel @Inject constructor(
         }
 
         return try {
+            val removed = _removedTrackIds.value
             val visibleIds = detail.trackIds.map { it.id }
-                .filterNot { it in _removedTrackIds.value }
+                .filterNot { it in removed }
+            // The detail endpoint truncates trackIds for very large playlists. Reordering a partial
+            // list would drop the remainder, so refuse it instead of sending an incomplete order.
+            if (detail.trackCount > 0 && visibleIds.size < detail.trackCount - removed.size) {
+                return Resource.Error(
+                    "歌单共 ${detail.trackCount} 首，接口仅返回 ${detail.trackIds.size} 首，暂不支持整体排序"
+                )
+            }
             val tracksById = detail.tracks.associateBy { it.id }.toMutableMap()
             visibleIds.filterNot(tracksById::containsKey).chunked(200).forEach { ids ->
                 getSongDetails(ids.map(Long::toString)).songs.forEach { track ->
@@ -256,18 +264,27 @@ class PlaylistViewModel @Inject constructor(
         }
     }
 
-    fun transferPlaylistSongs(sourceId: String, targetId: String, onComplete: (Boolean, Int) -> Unit = { _, _ -> }) {
+    fun transferPlaylistSongs(
+        sourceId: String,
+        targetId: String,
+        onComplete: (Boolean, Int, Int) -> Unit = { _, _, _ -> },
+    ) {
         viewModelScope.launch {
             val detail = repository.getPlaylistDetail(sourceId)
-            if (detail !is Resource.Success) { onComplete(false, 0); return@launch }
-            val ids = detail.data.playlist.trackIds.map { it.id }
+            if (detail !is Resource.Success) { onComplete(false, 0, 0); return@launch }
+            val playlist = detail.data.playlist
+            val ids = playlist.trackIds.map { it.id }
+            // trackIds is truncated for very large playlists; report the shortfall instead of
+            // claiming a complete transfer.
+            val total = playlist.trackCount.coerceAtLeast(ids.size)
             var added = 0
-            var ok = true
+            var ok = ids.isNotEmpty()
             ids.map(Long::toString).chunked(100).forEach { chunk ->
                 val result = repository.manipulateTrack("add", targetId, chunk.joinToString(","))
                 if (result is Resource.Success && result.data.code == 200) added += chunk.size else ok = false
             }
-            onComplete(ok, added)
+            if (total > ids.size) ok = false
+            onComplete(ok, added, total)
         }
     }
 
@@ -360,8 +377,12 @@ class PlaylistViewModel @Inject constructor(
     fun unsubscribePlaylist(id: String) {
         viewModelScope.launch {
             _unSubscribePlaylist.value = Resource.Loading
-            _unSubscribePlaylist.value = repository.unSubscribePlaylist(id)
-            localPlaylistRepository.deletePlaylistById(id)
+            val result = repository.unSubscribePlaylist(id)
+            _unSubscribePlaylist.value = result
+            // Only drop the local row once the server confirms the playlist is no longer followed.
+            if (result is Resource.Success && result.data.code == 200) {
+                localPlaylistRepository.deletePlaylistById(id)
+            }
         }
     }
 

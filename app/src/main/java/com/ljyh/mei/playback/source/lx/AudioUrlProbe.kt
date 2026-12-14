@@ -101,7 +101,16 @@ class AudioUrlProbe internal constructor(private val diagnostic: (String) -> Uni
                 } catch (_: IOException) { throw ProbeReadException() }
                 if (chunk.isEmpty()) return C.RESULT_END_OF_INPUT
             }
-            val count = minOf(length, (start + chunk.size - position).toInt())
+            // An unknown total length is C.LENGTH_UNSET (-1), which must not turn into a
+            // negative read count: fall back to whatever this range still buffers.
+            val buffered = (start + chunk.size - position).toInt()
+            val remaining = if (this.length >= 0) {
+                minOf(buffered, (this.length - position).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
+            } else {
+                buffered
+            }
+            val count = minOf(length, remaining)
+            if (count <= 0) return C.RESULT_END_OF_INPUT
             chunk.copyInto(buffer, offset, (position - start).toInt(), (position - start).toInt() + count)
             position += count
             return count
