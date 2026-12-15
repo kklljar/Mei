@@ -341,6 +341,7 @@ class MusicService : MediaLibraryService(),
                             ?: MusicQuality.EXHIGH.text
                         mediaUriProvider.resolveMediaUri(mediaId, quality)
                     },
+                    isSmoothing = { audioPlayer.isSmoothing },
                 )
                 // 智能睡眠检测
                 sleepDetectionController = SleepDetectionController(this@MusicService, scope, sleepTimer)

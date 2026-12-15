@@ -40,6 +40,8 @@ internal class SmartTransitionController(
     private val stopVolumeFade: () -> Unit,
     private val canTransition: () -> Boolean,
     private val resolveSource: suspend (String) -> Uri,
+    /** True while AudioPlayer writes intermediate volumes from its smooth start/pause ramps. */
+    private val isSmoothing: () -> Boolean = { false },
 ) {
     private data class Settings(
         val enabled: Boolean = false,
@@ -67,6 +69,12 @@ internal class SmartTransitionController(
     private var fade: Fade? = null
     /** User/MediaSession volume as a factor applied to both decks while a fade owns them. */
     private var userVolume = 1f
+    /**
+     * Volumes recently written to the active deck by [applyFadeVolumes]. The facade reports the
+     * active deck's volume, so every curve write is echoed back through onVolumeChanged; those
+     * echoes must never be mistaken for user input (that feedback loop faded playback to silence).
+     */
+    private val appliedActiveVolumes = ArrayDeque<Float>()
     private val beatNet = BeatNetAnalyzer(context)
     private var analysisJob: Job? = null
     private var analysisAttempt: String? = null
@@ -113,16 +121,17 @@ internal class SmartTransitionController(
         }
 
         override fun onVolumeChanged(volume: Float) {
-            // A facade volume write is forwarded to the outgoing deck only. Keep the user volume as
-            // a factor and re-assert both decks right away, so a mute or volume tweak during the blend
-            // is not swallowed and the audible level still matches getVolume().
+            // Ignore the echo of our own curve writes and AudioPlayer's ramp values; only a real
+            // external (MediaSession) change may update the user volume.
+            if (isEchoOfAppliedVolume(volume)) return
+            if (isSmoothing()) return
+            val previous = userVolume
             userVolume = volume.coerceIn(0f, 1f)
-            fade?.let(::applyFadeVolumes)
+            if (userVolume != previous) fade?.let { applyFadeVolumes(it) }
         }
     }
 
     init {
-        userVolume = decks.volume.coerceIn(0f, 1f)
         decks.onQueueEdited = { cancel() }
         decks.onSeekRequested = { cancel() }
         decks.onPlaybackReset = { cancel() }
@@ -245,8 +254,9 @@ internal class SmartTransitionController(
         val incoming = decks.standby
         if (incoming.playbackState != Player.STATE_READY || !outgoing.isPlaying) return
         stopVolumeFade()
-        userVolume = decks.volume.coerceIn(0f, 1f)
-        outgoing.volume = userVolume
+        // Never resample the facade here: during a fade it reports the active deck's curve value.
+        outgoing.volume = userVolume.coerceIn(0f, 1f)
+        rememberAppliedVolume(userVolume.coerceIn(0f, 1f))
         outgoing.setPauseAtEndOfMediaItems(true)
         if (plan.incomingStartMs > 0L && abs(incoming.currentPosition - plan.incomingStartMs) > 100L) {
             incoming.seekTo(plan.incomingStartMs)
@@ -291,9 +301,19 @@ internal class SmartTransitionController(
 
     private fun applyFadeVolumes(state: Fade, progress: Float = fadeProgress(state)) {
         val volume = userVolume.coerceIn(0f, 1f)
-        state.outgoing.volume = cos(progress * PI / 2).toFloat() * volume
+        val outgoingVolume = cos(progress * PI / 2).toFloat() * volume
+        state.outgoing.volume = outgoingVolume
+        rememberAppliedVolume(outgoingVolume)
         state.incoming.volume = sin(progress * PI / 2).toFloat() * volume
     }
+
+    private fun rememberAppliedVolume(volume: Float) {
+        appliedActiveVolumes.addLast(volume)
+        while (appliedActiveVolumes.size > APPLIED_VOLUME_HISTORY) appliedActiveVolumes.removeFirst()
+    }
+
+    private fun isEchoOfAppliedVolume(volume: Float): Boolean =
+        appliedActiveVolumes.any { it == volume }
 
     private fun finish(state: Fade) {
         // Clear the fade first so listeners triggered by promote() never see a half-finished state.
@@ -372,3 +392,6 @@ internal class SmartTransitionController(
     }
 
 }
+
+/** How many recent active-deck volumes are remembered to filter our own volume echoes. */
+private const val APPLIED_VOLUME_HISTORY = 64

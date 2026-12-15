@@ -158,12 +158,16 @@ class PlaylistViewModel @Inject constructor(
         if (ids.size != expectedIds.size || ids.toSet() != expectedIds.toSet()) {
             return Resource.Error("歌单歌曲已变化，请重新打开歌单")
         }
-        // Dynamic truncation check: no fixed interface limit, just the playlist's own song count.
-        val expectedCount = (detail.trackCount - removed.size).coerceAtLeast(0)
-        if (expectedIds.size < expectedCount) {
-            _playlistDetail.value = fresh
+        // The freshly read detail already reflects the local removals that reached the server, so
+        // its trackCount is the baseline; subtracting the removed ids again would hide a real gap.
+        val expectedCount = detail.trackCount.coerceAtLeast(0)
+        if (detail.trackIds.size < expectedCount) {
+            // Strict on purpose: this repository has no endpoint that enumerates every song id, so
+            // reordering an incomplete id list would silently drop the remainder. The gap is usually
+            // caused by unavailable (下架) tracks rather than by a transient API problem.
             return Resource.Error(
-                "歌单共 ${detail.trackCount} 首，当前仅获取 ${expectedIds.size} 首，为避免丢失歌曲已取消本次排序"
+                "接口未返回该歌单的全部歌曲（可能含已下架歌曲：共 ${detail.trackCount} 首，" +
+                    "仅返回 ${detail.trackIds.size} 首），为避免丢失歌曲已取消本次排序"
             )
         }
         val result = repository.updatePlaylistTrackOrder(playlistId.toString(), ids)
@@ -173,8 +177,6 @@ class PlaylistViewModel @Inject constructor(
         if (refreshed is Resource.Success) {
             val updatedCount = refreshed.data.playlist.trackCount
             if (updatedCount < expectedCount) {
-                // Reflect reality in the UI so the list matches the server after the loss.
-                _playlistDetail.value = refreshed
                 return Resource.Error(
                     "排序后歌单歌曲数由 $expectedCount 变为 $updatedCount，可能有歌曲未保留，请检查歌单"
                 )

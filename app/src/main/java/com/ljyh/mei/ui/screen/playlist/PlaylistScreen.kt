@@ -442,9 +442,6 @@ fun PlaylistScreen(
     } else {
         CommonSongListScreen(
             uiData = uiData,
-            onAddSong = { showTransferPicker = true },
-            onEditPlaylist = { Toast.makeText(context, "编辑歌单暂不可用", Toast.LENGTH_SHORT).show() },
-            onDeletePlaylist = { confirmDeletePlaylist = true },
             pagingItems = lazyPagingItems,
             isLoading = playlistDetail is Resource.Loading,
 

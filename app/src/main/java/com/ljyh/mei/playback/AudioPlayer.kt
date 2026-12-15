@@ -97,6 +97,9 @@ class AudioPlayer(private val exoPlayer: Player) {
 
     private var isStartSmoothing: Boolean = false
 
+    /** True while a smooth start/pause ramp is writing intermediate volumes to the player. */
+    val isSmoothing: Boolean get() = isStartSmoothing || isPauseSmoothing
+
     fun isPlaying(): Boolean {
         if (isPauseSmoothing) {
             return false
