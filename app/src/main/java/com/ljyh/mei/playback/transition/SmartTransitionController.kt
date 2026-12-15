@@ -65,6 +65,8 @@ internal class SmartTransitionController(
     private var previewFinished = false
     private var incomingEnvelope: List<Float> = emptyList()
     private var fade: Fade? = null
+    /** User/MediaSession volume as a factor applied to both decks while a fade owns them. */
+    private var userVolume = 1f
     private val beatNet = BeatNetAnalyzer(context)
     private var analysisJob: Job? = null
     private var analysisAttempt: String? = null
@@ -111,13 +113,16 @@ internal class SmartTransitionController(
         }
 
         override fun onVolumeChanged(volume: Float) {
-            // A facade volume write is forwarded to the outgoing deck only and would overwrite half
-            // of the blend; re-assert both decks right away instead of waiting for the next tick.
+            // A facade volume write is forwarded to the outgoing deck only. Keep the user volume as
+            // a factor and re-assert both decks right away, so a mute or volume tweak during the blend
+            // is not swallowed and the audible level still matches getVolume().
+            userVolume = volume.coerceIn(0f, 1f)
             fade?.let(::applyFadeVolumes)
         }
     }
 
     init {
+        userVolume = decks.volume.coerceIn(0f, 1f)
         decks.onQueueEdited = { cancel() }
         decks.onSeekRequested = { cancel() }
         decks.onPlaybackReset = { cancel() }
@@ -240,7 +245,8 @@ internal class SmartTransitionController(
         val incoming = decks.standby
         if (incoming.playbackState != Player.STATE_READY || !outgoing.isPlaying) return
         stopVolumeFade()
-        outgoing.volume = 1f
+        userVolume = decks.volume.coerceIn(0f, 1f)
+        outgoing.volume = userVolume
         outgoing.setPauseAtEndOfMediaItems(true)
         if (plan.incomingStartMs > 0L && abs(incoming.currentPosition - plan.incomingStartMs) > 100L) {
             incoming.seekTo(plan.incomingStartMs)
@@ -259,37 +265,43 @@ internal class SmartTransitionController(
             return
         }
         state.incoming.playWhenReady = state.outgoing.playWhenReady
+        if (state.outgoing.isPlaying && !state.incoming.isPlaying) {
+            // Align the decks immediately instead of waiting for the next tick.
+            state.incoming.play()
+        }
         if (state.incoming.playerError != null) {
             failedTarget = state.target
             cancel()
             return
         }
-        val progress = ((state.outgoing.currentPosition - state.startPositionMs).toFloat() /
-            state.durationMs).coerceIn(0f, 1f)
+        val progress = fadeProgress(state)
         val speed = state.baseSpeed * (state.incomingRate + (1f - state.incomingRate) * progress)
         if (abs(state.incoming.playbackParameters.speed - speed) > 0.005f) {
             state.incoming.playbackParameters = PlaybackParameters(speed)
         }
-        state.outgoing.volume = cos(progress * PI / 2).toFloat()
-        state.incoming.volume = sin(progress * PI / 2).toFloat()
+        applyFadeVolumes(state, progress)
         if (progress >= 1f || state.outgoing.playbackState == Player.STATE_ENDED ||
             state.outgoing.currentPosition >= state.outgoing.duration - 150L
         ) finish(state)
     }
 
-    private fun applyFadeVolumes(state: Fade) {
-        val progress = ((state.outgoing.currentPosition - state.startPositionMs).toFloat() /
-            state.durationMs).coerceIn(0f, 1f)
-        state.outgoing.volume = cos(progress * PI / 2).toFloat()
-        state.incoming.volume = sin(progress * PI / 2).toFloat()
+    private fun fadeProgress(state: Fade): Float =
+        ((state.outgoing.currentPosition - state.startPositionMs).toFloat() / state.durationMs)
+            .coerceIn(0f, 1f)
+
+    private fun applyFadeVolumes(state: Fade, progress: Float = fadeProgress(state)) {
+        val volume = userVolume.coerceIn(0f, 1f)
+        state.outgoing.volume = cos(progress * PI / 2).toFloat() * volume
+        state.incoming.volume = sin(progress * PI / 2).toFloat() * volume
     }
 
     private fun finish(state: Fade) {
-        state.incoming.volume = 1f
+        // Clear the fade first so listeners triggered by promote() never see a half-finished state.
+        fade = null
+        state.incoming.volume = userVolume.coerceIn(0f, 1f)
         state.incoming.playbackParameters = PlaybackParameters(state.baseSpeed)
         state.incoming.playWhenReady = state.outgoing.playWhenReady
         decks.promote()
-        fade = null
         state.outgoing.stop()
         state.outgoing.clearMediaItems()
         state.outgoing.setPauseAtEndOfMediaItems(false)
@@ -314,7 +326,7 @@ internal class SmartTransitionController(
         // Only a running blend owns the active deck's volume; a prepared standby is always released.
         if (wasFading) {
             decks.active.setPauseAtEndOfMediaItems(false)
-            decks.active.volume = 1f
+            decks.active.volume = userVolume.coerceIn(0f, 1f)
         }
         decks.standby.pause()
         decks.standby.stop()

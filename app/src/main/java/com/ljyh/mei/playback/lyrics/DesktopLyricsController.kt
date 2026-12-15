@@ -235,9 +235,16 @@ internal class DesktopLyricsController(
      */
     private suspend fun runTicker() {
         var failures = 0
+        var permissionMissing = false
         while (currentCoroutineContext().isActive) {
             val nextDelay = try {
                 refresh()
+                if (permissionMissing) {
+                    // The overlay draws again after the permission came back, so do not inherit the
+                    // failures from before the revocation.
+                    permissionMissing = false
+                    failures = 0
+                }
                 if (window != null) failures = 0
                 ACTIVE_TICK_MS
             } catch (error: CancellationException) {
@@ -245,6 +252,7 @@ internal class DesktopLyricsController(
             } catch (_: OverlayPermissionMissingException) {
                 // A revoked permission is a user-fixable state, not a broken overlay: keep the
                 // switch on, clear the failure budget, and resume once it is granted again.
+                permissionMissing = true
                 failures = 0
                 hide()
                 PERMISSION_RETRY_MS

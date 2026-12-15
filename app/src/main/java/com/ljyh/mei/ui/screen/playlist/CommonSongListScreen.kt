@@ -78,6 +78,10 @@ fun CommonSongListScreen(
     onTrackClick: (MediaMetadata, Int) -> Unit,
     onTrackDownload: ((MediaMetadata) -> Unit)? = null,
     onBack: () -> Unit,
+    // 歌单级操作（仅创建者可用；为空时不渲染入口）
+    onAddSong: (() -> Unit)? = null,
+    onEditPlaylist: (() -> Unit)? = null,
+    onDeletePlaylist: (() -> Unit)? = null,
     playlistSearchQuery: String = "",
     isPlaylistSearchActive: Boolean = false,
     onPlaylistSearchQueryChange: ((String) -> Unit)? = null,

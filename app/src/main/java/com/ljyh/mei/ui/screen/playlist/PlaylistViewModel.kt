@@ -138,11 +138,19 @@ class PlaylistViewModel @Inject constructor(
         playlistId: Long,
         items: List<PlaylistOrderItem>,
     ): Resource<BaseResponse> {
-        val detail = (_playlistDetail.value as? Resource.Success)?.data?.playlist
+        (_playlistDetail.value as? Resource.Success)?.data?.playlist
             ?: return Resource.Error("歌单尚未加载完成")
         val currentUserId = userIdState.value
         val ids = items.map(PlaylistOrderItem::id)
-        val expectedIds = detail.trackIds.map { it.id }.filterNot { it in _removedTrackIds.value }
+        // Re-read right before committing: the submitted list must cover every song the playlist
+        // currently has, otherwise the update would drop the ones the detail never returned.
+        val fresh = repository.getPlaylistDetail(playlistId.toString())
+        if (fresh !is Resource.Success) {
+            return Resource.Error("无法确认歌单当前歌曲数，请稍后重试")
+        }
+        val detail = fresh.data.playlist
+        val removed = _removedTrackIds.value
+        val expectedIds = detail.trackIds.map { it.id }.filterNot { it in removed }
         if (detail.Id != playlistId || currentUserId.isBlank() ||
             detail.creator.userId.toString() != currentUserId) {
             return Resource.Error("只能调整自己创建的歌单")
@@ -150,15 +158,20 @@ class PlaylistViewModel @Inject constructor(
         if (ids.size != expectedIds.size || ids.toSet() != expectedIds.toSet()) {
             return Resource.Error("歌单歌曲已变化，请重新打开歌单")
         }
+        // Dynamic truncation check: no fixed interface limit, just the playlist's own song count.
+        val expectedCount = (detail.trackCount - removed.size).coerceAtLeast(0)
+        if (expectedIds.size < expectedCount) {
+            _playlistDetail.value = fresh
+            return Resource.Error(
+                "歌单共 ${detail.trackCount} 首，当前仅获取 ${expectedIds.size} 首，为避免丢失歌曲已取消本次排序"
+            )
+        }
         val result = repository.updatePlaylistTrackOrder(playlistId.toString(), ids)
         if (result !is Resource.Success || result.data.code != 200) return result
-        // The submitted list can only contain what the detail endpoint returned. If that list was
-        // truncated, the update would silently drop the remainder, so verify the song count survived
-        // instead of trusting a fixed interface limit.
+        // Backstop: if the count still shrinks, the update dropped songs, so surface it loudly.
         val refreshed = repository.getPlaylistDetail(playlistId.toString())
         if (refreshed is Resource.Success) {
             val updatedCount = refreshed.data.playlist.trackCount
-            val expectedCount = (detail.trackCount - _removedTrackIds.value.size).coerceAtLeast(ids.size)
             if (updatedCount < expectedCount) {
                 // Reflect reality in the UI so the list matches the server after the loss.
                 _playlistDetail.value = refreshed
@@ -280,7 +293,10 @@ class PlaylistViewModel @Inject constructor(
             }
             val playlist = detail.data.playlist
             val ids = playlist.trackIds.map { it.id }
-            val total = playlist.trackCount.coerceAtLeast(ids.size)
+            // Same dynamic rule as reordering: the playlist's own song count decides whether the
+            // returned id list is complete, with no fixed interface limit involved.
+            val total = playlist.trackCount.takeIf { it > 0 } ?: ids.size
+            val truncated = total > ids.size
             if (ids.isEmpty()) {
                 onComplete(PlaylistTransferResult(PlaylistTransferOutcome.Empty, 0, total))
                 return@launch
@@ -293,7 +309,7 @@ class PlaylistViewModel @Inject constructor(
             }
             val outcome = when {
                 failed -> PlaylistTransferOutcome.Failed
-                total > ids.size -> PlaylistTransferOutcome.Truncated
+                truncated -> PlaylistTransferOutcome.Truncated
                 else -> PlaylistTransferOutcome.Transferred
             }
             onComplete(PlaylistTransferResult(outcome, added, total))
