@@ -10,7 +10,11 @@ import androidx.media3.common.Player
  * unused platform player allocated native audio resources and made the two player lifecycles
  * appear coupled.
  */
-class AudioPlayer(private val exoPlayer: Player) {
+class AudioPlayer(
+    private val exoPlayer: Player,
+    /** Registers every volume written by the smooth ramps so it is not read back as user input. */
+    private val onVolumeApplied: (Float) -> Unit = {},
+) {
 
     private var volume = 1F
 
@@ -22,6 +26,7 @@ class AudioPlayer(private val exoPlayer: Player) {
         }
 
     private fun setExoPlayerVolume(volume: Float) {
+        onVolumeApplied(volume)
         exoPlayer.volume = volume
     }
 
@@ -45,7 +50,7 @@ class AudioPlayer(private val exoPlayer: Player) {
 
             override fun onAnimationEnd(animation: Animator) {
                 if (!isPauseSmoothing) return
-                exoPlayer.volume = 0F
+                setExoPlayerVolume(0F)
                 exoPlayer.pause()
                 isPauseSmoothing = false
             }
@@ -77,7 +82,7 @@ class AudioPlayer(private val exoPlayer: Player) {
 
             override fun onAnimationEnd(animation: Animator) {
                 if (!isStartSmoothing) return
-                exoPlayer.volume = 1F
+                setExoPlayerVolume(1F)
                 isStartSmoothing = false
             }
 

@@ -311,7 +311,10 @@ class MusicService : MediaLibraryService(),
         // reference to MusicService.player, so constructing them inside the assignment's apply
         // block would read the lateinit property before the assignment has completed.
         player = TransitionDeckPlayer(firstDeck, secondDeck, audioAttributes)
-        audioPlayer = AudioPlayer(player)
+        audioPlayer = AudioPlayer(player) { volume ->
+            // Ramp values must not be mistaken for a user volume change by the transition controller.
+            if (::transitionController.isInitialized) transitionController.onPlayerVolumeWritten(volume)
+        }
 
         player.apply {
                 //添加监听器
@@ -379,7 +382,9 @@ class MusicService : MediaLibraryService(),
                             UsbOutputState.store.resetNativeRetry()
                             updateUsbEnvironment()
                             requestUsbPermissionIfNeeded()
-                            player.volume = 1f
+                            // Restore the tracked user volume through the controller instead of
+                            // writing a bare 1f that would be read back as a user change.
+                            transitionController.applyPlayerVolume()
                             if (enabled) {
                                 player.active.skipSilenceEnabled = false
                                 player.playbackParameters = androidx.media3.common.PlaybackParameters.DEFAULT

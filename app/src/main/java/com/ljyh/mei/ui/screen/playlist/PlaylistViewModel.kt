@@ -177,6 +177,9 @@ class PlaylistViewModel @Inject constructor(
         if (refreshed is Resource.Success) {
             val updatedCount = refreshed.data.playlist.trackCount
             if (updatedCount < expectedCount) {
+                // Songs are really gone now, so refresh once here to show what the server kept.
+                // The pre-save rejection above deliberately does not refresh to avoid a double jump.
+                _playlistDetail.value = refreshed
                 return Resource.Error(
                     "排序后歌单歌曲数由 $expectedCount 变为 $updatedCount，可能有歌曲未保留，请检查歌单"
                 )
